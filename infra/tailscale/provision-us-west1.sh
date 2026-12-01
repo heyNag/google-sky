@@ -6,7 +6,7 @@ STARTUP_SCRIPT="$SCRIPT_DIR/startup.sh"
 CONFIG_DIR="${GSKY_CONFIG_DIR:-$HOME/.config/gsky}"
 CONFIG_FILE="$CONFIG_DIR/config.env"
 
-INSTANCE_NAME="ts-exit-us-west1"
+INSTANCE_NAME="gc-exit-us-west1"
 ZONE="us-west1-b"
 MACHINE_TYPE="e2-micro"
 PROVISIONING_MODEL="STANDARD"
@@ -22,7 +22,7 @@ IAP_SOURCE_RANGE="35.235.240.0/20"
 
 usage() {
   cat <<'EOF'
-Provision the Always Free US Tailscale exit node (ts-exit-us-west1) in GSKY_INFRA_PROJECT.
+Provision the Always Free US Tailscale exit node (gc-exit-us-west1) in GSKY_INFRA_PROJECT.
 
 Usage:
   ./infra/tailscale/provision-us-west1.sh

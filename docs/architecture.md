@@ -8,7 +8,7 @@ This document explains **why** the Google Cloud setup is structured this way, **
 | --- | --- | --- | --- |
 | Gemini API keys, AI Studio, API-billed agents | `*-ai` | `ai` | Enable `generativelanguage.googleapis.com` only; create one named, API-restricted key per app/tool; store secrets in 1Password. |
 | Firebase Studio workspaces, web/mobile apps, Cloud Run services | `*-apps` | `apps` | Keep Cloud Run at `min-instances=0` so idle apps cost ₹0. Promote a major public app to its own `*-<app>-prod` project only when it outgrows `*-apps`. |
-| Core platform guardrails (`stop-billing`, `billing-alerts`), Tailscale exit nodes, Cloud DNS, coldline backups | `*-infra` | `infra` | Tag VMs by role/region (e.g., `ts-exit-us-west1`, `ts-exit-mumbai`) and label resources (`service=tailscale`, `service=backups`). Keep 1 US `e2-micro` in Always Free; keep extra regional VMs stopped when idle. |
+| Core platform guardrails (`stop-billing`, `billing-alerts`), Tailscale exit nodes, Cloud DNS, coldline backups | `*-infra` | `infra` | Tag VMs by role/region (e.g., `gc-exit-us-west1`, `gc-exit-mumbai`) and label resources (`service=tailscale`, `service=backups`). Keep 1 US `e2-micro` in Always Free; keep extra regional VMs stopped when idle. |
 | Colab dataset/checkpoint buckets, tutorials, throwaway tests | `*-lab` | `lab` / `default` | Prefix resources by experiment (`exp-<name>-*`). Safe to wipe or recreate anytime without affecting AI keys, live apps, or DNS/VPN. |
 
 ## 2. How Quotas, Free Tier & Credits Stack

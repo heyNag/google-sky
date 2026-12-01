@@ -132,7 +132,7 @@ case "$scenario" in
           exit 2
         fi
         if [[ "$project" == "demo-infra" ]]; then
-          printf 'ts-exit-us-west1%sus-west1-b%se2-micro%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab"
+          printf 'gc-exit-us-west1%sus-west1-b%se2-micro%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab"
           printf 'private-node%sasia-south1-a%se2-small%sSTAGING%s\n' "$tab" "$tab" "$tab" "$tab"
         fi
         ;;
@@ -143,7 +143,7 @@ case "$scenario" in
         fi
         if [[ "$project" == "demo-infra" ]]; then
           printf 'unused-ip%s34.10.20.30%sasia-south1%sRESERVED%s\n' "$tab" "$tab" "$tab" "$tab"
-          printf 'exit-ip%s34.10.20.31%sus-west1%sIN_USE%sts-exit-us-west1\n' "$tab" "$tab" "$tab" "$tab"
+          printf 'exit-ip%s34.10.20.31%sus-west1%sIN_USE%sgc-exit-us-west1\n' "$tab" "$tab" "$tab" "$tab"
           printf 'global-ip%s35.200.1.2%s%sRESERVED%s\n' "$tab" "$tab" "$tab" "$tab"
         fi
         ;;
@@ -259,7 +259,7 @@ run_case "mixed" " demo-infra , demo-ai, demo-apps , demo-lab, demo-ai " "mixed"
 assert_eq "$LAST_RC" "0" "mixed: exit code 0"
 assert_eq "$LAST_ERR" "" "mixed: empty stderr"
 assert_contains "$LAST_OUT" "=== Idle-Resource Audit (4 projects) ===" "mixed: deduplicated project count"
-assert_contains "$LAST_OUT" "ts-exit-us-west1" "mixed: running VM shown"
+assert_contains "$LAST_OUT" "gc-exit-us-west1" "mixed: running VM shown"
 assert_contains "$LAST_OUT" "34.1.2.3" "mixed: VM external IP shown"
 assert_contains "$LAST_OUT" "private-node" "mixed: staging VM without IP shown"
 assert_contains "$LAST_OUT" "warm-rev" "mixed: revision-level minScale > 0 shown"

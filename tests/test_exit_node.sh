@@ -146,8 +146,8 @@ case "$scenario" in
   exit_list_mixed)
     case "$cmd" in
       "compute instances list")
-        printf 'ts-exit-us-west1%sus-west1-b%se2-micro%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab"
-        printf 'ts-exit-backup%sus-central1-a%se2-micro%sTERMINATED%s\n' "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-us-west1%sus-west1-b%se2-micro%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-backup%sus-central1-a%se2-micro%sTERMINATED%s\n' "$tab" "$tab" "$tab" "$tab"
         exit 0
         ;;
     esac
@@ -269,7 +269,7 @@ assert_contains "$LAST_LOG" "services enable compute.googleapis.com --project=de
 assert_contains "$LAST_LOG" "compute firewall-rules create allow-tailscale-udp --project=demo-infra --network=default --direction=INGRESS --target-tags=tailscale-exit --action=ALLOW --rules=udp:41641 --source-ranges=0.0.0.0/0 --priority=1000" "provision_fresh: creates UDP 41641 firewall rule"
 assert_contains "$LAST_LOG" "compute firewall-rules create allow-tailscale-iap-ssh --project=demo-infra --network=default --direction=INGRESS --target-tags=tailscale-exit --action=ALLOW --rules=tcp:22 --source-ranges=35.235.240.0/20 --priority=1000" "provision_fresh: creates IAP-only TCP 22 firewall rule"
 assert_contains "$LAST_LOG" "compute firewall-rules create deny-tailscale-public-ssh --project=demo-infra --network=default --direction=INGRESS --target-tags=tailscale-exit --action=DENY --rules=tcp:22 --source-ranges=0.0.0.0/0 --priority=1100" "provision_fresh: blocks public TCP 22 on tailscale-exit"
-assert_contains "$LAST_LOG" "compute instances create ts-exit-us-west1" "provision_fresh: creates ts-exit-us-west1"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-us-west1" "provision_fresh: creates gc-exit-us-west1"
 assert_contains "$LAST_LOG" "--project=demo-infra" "provision_fresh: targets GSKY_INFRA_PROJECT"
 assert_contains "$LAST_LOG" "--zone=us-west1-b" "provision_fresh: uses us-west1-b"
 assert_contains "$LAST_LOG" "--machine-type=e2-micro" "provision_fresh: uses e2-micro"
@@ -285,7 +285,7 @@ assert_contains "$LAST_LOG" "--metadata-from-file=startup-script=$STARTUP" "prov
 assert_not_contains "$LAST_LOG" "--preemptible" "provision_fresh: never preemptible"
 assert_not_contains "$LAST_LOG" "--address" "provision_fresh: uses ephemeral external IP (no static IP)"
 assert_not_contains "$LAST_LOG" "compute ssh" "provision_fresh: default interactive mode does not SSH automatically"
-assert_contains "$LAST_OUT" 'gcloud compute ssh ts-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_fresh: prints exact interactive IAP SSH command"
+assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_fresh: prints exact interactive IAP SSH command"
 
 # --- Provisioning: idempotent re-run ---
 run_cmd "provision_existing" "provision_existing" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION"
@@ -293,12 +293,12 @@ assert_eq "$LAST_RC" "0" "provision_existing: exit code 0"
 assert_not_contains "$LAST_LOG" "services enable" "provision_existing: skips enabling Compute API"
 assert_not_contains "$LAST_LOG" "firewall-rules create" "provision_existing: skips existing firewall rules"
 assert_not_contains "$LAST_LOG" "instances create" "provision_existing: skips existing VM"
-assert_contains "$LAST_OUT" 'gcloud compute ssh ts-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_existing: still prints manual enrollment command"
+assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_existing: still prints manual enrollment command"
 
 # --- Provisioning: optional TS_AUTHKEY automated enrollment ---
 run_cmd "provision_authkey" "provision_authkey" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION"
 assert_eq "$LAST_RC" "0" "provision_authkey: exit code 0 after retry"
-assert_contains "$LAST_LOG" "compute ssh ts-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap" "provision_authkey: enrolls via IAP SSH"
+assert_contains "$LAST_LOG" "compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap" "provision_authkey: enrolls via IAP SSH"
 assert_not_contains "$LAST_LOG" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY never leaks into gcloud argv"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY streamed over stdin"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "2" "provision_authkey: retried after transient SSH failure"
@@ -314,9 +314,9 @@ run_cmd "exit_list_mixed" "exit_list_mixed" "$GSKY" exit-node list
 assert_eq "$LAST_RC" "0" "exit_list_mixed: exit code 0"
 assert_contains "$LAST_LOG" "compute instances list --project=demo-infra --filter=labels.service=tailscale" "exit_list_mixed: filters by service=tailscale"
 assert_contains "$LAST_OUT" "NAME" "exit_list_mixed: prints table header"
-assert_contains "$LAST_OUT" "ts-exit-us-west1" "exit_list_mixed: shows running node"
+assert_contains "$LAST_OUT" "gc-exit-us-west1" "exit_list_mixed: shows running node"
 assert_contains "$LAST_OUT" "34.1.2.3" "exit_list_mixed: shows external IP"
-assert_contains "$LAST_OUT" "ts-exit-backup" "exit_list_mixed: shows stopped node"
+assert_contains "$LAST_OUT" "gc-exit-backup" "exit_list_mixed: shows stopped node"
 assert_contains "$LAST_OUT" "TERMINATED" "exit_list_mixed: shows stopped status"
 
 run_cmd "exit_list_empty" "exit_list_empty" "$GSKY" exit-node list
@@ -330,20 +330,20 @@ assert_eq "$LAST_ERR" "" "exit_compute_disabled: empty stderr"
 assert_contains "$LAST_OUT" "compute.googleapis.com is not enabled in demo-infra" "exit_compute_disabled: clean message"
 
 # --- gsky exit-node start / stop ---
-run_cmd "exit_start_stopped" "exit_stopped" "$GSKY" exit-node start ts-exit-us-west1
+run_cmd "exit_start_stopped" "exit_stopped" "$GSKY" exit-node start gc-exit-us-west1
 assert_eq "$LAST_RC" "0" "exit_start_stopped: exit code 0"
-assert_contains "$LAST_LOG" "compute instances start ts-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_start_stopped: auto-resolves zone and starts VM"
+assert_contains "$LAST_LOG" "compute instances start gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_start_stopped: auto-resolves zone and starts VM"
 
-run_cmd "exit_start_already_running" "exit_running" "$GSKY" exit-node start ts-exit-us-west1
+run_cmd "exit_start_already_running" "exit_running" "$GSKY" exit-node start gc-exit-us-west1
 assert_eq "$LAST_RC" "0" "exit_start_already_running: exit code 0"
 assert_not_contains "$LAST_LOG" "compute instances start" "exit_start_already_running: idempotent no-op"
 assert_contains "$LAST_OUT" "already RUNNING" "exit_start_already_running: reports already RUNNING"
 
-run_cmd "exit_stop_running" "exit_running" "$GSKY" exit-node stop ts-exit-us-west1
+run_cmd "exit_stop_running" "exit_running" "$GSKY" exit-node stop gc-exit-us-west1
 assert_eq "$LAST_RC" "0" "exit_stop_running: exit code 0"
-assert_contains "$LAST_LOG" "compute instances stop ts-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_stop_running: auto-resolves zone and stops VM"
+assert_contains "$LAST_LOG" "compute instances stop gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_stop_running: auto-resolves zone and stops VM"
 
-run_cmd "exit_stop_already_stopped" "exit_stopped" "$GSKY" exit-node stop ts-exit-us-west1
+run_cmd "exit_stop_already_stopped" "exit_stopped" "$GSKY" exit-node stop gc-exit-us-west1
 assert_eq "$LAST_RC" "0" "exit_stop_already_stopped: exit code 0"
 assert_not_contains "$LAST_LOG" "compute instances stop" "exit_stop_already_stopped: idempotent no-op"
 assert_contains "$LAST_OUT" "already stopped (TERMINATED)" "exit_stop_already_stopped: reports already stopped"

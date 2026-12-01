@@ -2,11 +2,11 @@
 
 Account-agnostic provisioning scripts for personal Tailscale exit nodes in `GSKY_INFRA_PROJECT` (`*-infra`).
 
-## Always Free US Exit Node (`ts-exit-us-west1`)
+## Always Free US Exit Node (`gc-exit-us-west1`)
 
 [`provision-us-west1.sh`](provision-us-west1.sh) provisions a single Always Free Compute Engine VM using the maximum Google Cloud Always Free configuration:
 
-- **Instance:** `ts-exit-us-west1` in `us-west1-b`
+- **Instance:** `gc-exit-us-west1` in `us-west1-b`
 - **Machine type:** Non-preemptible `e2-micro` (`--provisioning-model=STANDARD`)
 - **Boot disk:** `30GB` Standard persistent disk (`pd-standard`, Debian 12)
 - **Networking:** `--network-tier=STANDARD`, ephemeral external IP (no static IP), `--can-ip-forward`
@@ -26,7 +26,7 @@ Account-agnostic provisioning scripts for personal Tailscale exit nodes in `GSKY
 After the VM finishes booting (~30–60s), run the IAP SSH command printed by the script to complete one-time browser login:
 
 ```bash
-gcloud compute ssh ts-exit-us-west1 --project=<infra-project> --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"
+gcloud compute ssh gc-exit-us-west1 --project=<infra-project> --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"
 ```
 
 Then approve the exit node in the [Tailscale Admin Console](https://login.tailscale.com/admin/machines).
@@ -45,10 +45,10 @@ TS_AUTHKEY="tskey-auth-..." ./infra/tailscale/provision-us-west1.sh
 
 ```bash
 gsky exit-node list
-gsky exit-node stop ts-exit-us-west1
-gsky exit-node start ts-exit-us-west1
+gsky exit-node stop gc-exit-us-west1
+gsky exit-node start gc-exit-us-west1
 ```
 
 ## Deferred Follow-Up
 
-On-demand regional exit nodes (e.g., `ts-exit-mumbai` in `asia-south1`, kept stopped when idle) are deferred to a later follow-up and will reuse the shared `tailscale-exit` tag, `service=tailscale` label, and firewall rules created here.
+On-demand regional exit nodes (e.g., `gc-exit-mumbai` in `asia-south1` or `gc-exit-delhi` in `asia-south2`, kept stopped when idle) are deferred to a later follow-up and will reuse the shared `tailscale-exit` tag, `service=tailscale` label, and firewall rules created here.

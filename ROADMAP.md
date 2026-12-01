@@ -10,9 +10,9 @@ Prioritized next milestones for `google-sky` and the `gsky` CLI. Follow [`AGENTS
 ## Milestone 2 — Tailscale Exit Nodes (`infra/tailscale/`) (US Node Completed; India Nodes Follow-Up)
 
 - **Always Free US node (Completed):** Reproducible provisioning under `infra/tailscale/` targeting `GSKY_INFRA_PROJECT`:
-  - `ts-exit-us-west1` (non-preemptible `e2-micro` in `us-west1-b`, `30GB` `pd-standard`, `STANDARD` network tier with ephemeral IP, IPv4/IPv6 forwarding + Tailscale startup script, `tailscale-exit` tag, `service=tailscale` label, UDP `41641` + IAP-only TCP `22` firewall rules, interactive browser login over IAP SSH by default with optional `TS_AUTHKEY` env enrollment).
+  - `gc-exit-us-west1` (non-preemptible `e2-micro` in `us-west1-b`, `30GB` `pd-standard`, `STANDARD` network tier with ephemeral IP, IPv4/IPv6 forwarding + Tailscale startup script, `tailscale-exit` tag, `service=tailscale` label, UDP `41641` + IAP-only TCP `22` firewall rules, interactive browser login over IAP SSH by default with optional `TS_AUTHKEY` env enrollment).
 - **CLI lifecycle control (Completed):** `gsky exit-node list|start|stop` subcommands in `cli/gsky`.
-- **On-demand India/regional nodes (Deferred Follow-Up):** `ts-exit-mumbai` (`asia-south1`) and optional `ts-exit-sg` (`asia-southeast1`), kept **stopped** when idle.
+- **On-demand India/regional nodes (Deferred Follow-Up):** `gc-exit-mumbai` (`asia-south1`), `gc-exit-delhi` (`asia-south2`), and optional `gc-exit-sg` (`asia-southeast1`), kept **stopped** when idle.
 
 ## Milestone 3 — Cloud DNS & Backups (`infra/dns/`, `infra/backups/`)
 

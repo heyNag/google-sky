@@ -45,20 +45,20 @@ gsky deploy-killswitch
 
 # Manage Tailscale exit nodes in *-infra
 gsky exit-node list
-gsky exit-node stop ts-exit-us-west1
-gsky exit-node start ts-exit-us-west1
+gsky exit-node stop gc-exit-us-west1
+gsky exit-node start gc-exit-us-west1
 ```
 
 ## Tailscale Exit Node (Always Free US)
 
-Provision `ts-exit-us-west1` (`e2-micro`, `us-west1-b`, `30GB pd-standard`, `STANDARD` network tier, ephemeral IP, UDP `41641` + IAP-only SSH):
+Provision `gc-exit-us-west1` (`e2-micro`, `us-west1-b`, `30GB pd-standard`, `STANDARD` network tier, ephemeral IP, UDP `41641` + IAP-only SSH):
 
 ```bash
 # Default: interactive one-time browser login (prints IAP SSH enrollment command)
 ./infra/tailscale/provision-us-west1.sh
 
 # Enroll over IAP SSH (printed by the provisioning script)
-gcloud compute ssh ts-exit-us-west1 \
+gcloud compute ssh gc-exit-us-west1 \
   --project=<infra-project> \
   --zone=us-west1-b \
   --tunnel-through-iap \
@@ -68,7 +68,7 @@ gcloud compute ssh ts-exit-us-west1 \
 TS_AUTHKEY="tskey-auth-..." ./infra/tailscale/provision-us-west1.sh
 ```
 
-Approve the exit node in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`). On-demand India exit nodes (`ts-exit-mumbai`) are deferred to a future follow-up.
+Approve the exit node in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`). On-demand India exit nodes (`gc-exit-mumbai` / `gc-exit-delhi`) are deferred to a future follow-up.
 
 ## Console & Credits Portals
 
