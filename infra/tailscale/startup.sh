@@ -15,7 +15,7 @@ if ! command -v tailscale >/dev/null 2>&1; then
     apt-get update -qq
     apt-get install -y -qq curl ca-certificates
   fi
-  curl -fsSL https://tailscale.com/install.sh | sh
+  curl -4 -fsSL --connect-timeout 15 --retry 5 --retry-delay 3 --retry-all-errors https://tailscale.com/install.sh | sh
 fi
 
 systemctl enable --now tailscaled

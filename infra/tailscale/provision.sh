@@ -5,6 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STARTUP_SCRIPT="$SCRIPT_DIR/startup.sh"
 CONFIG_DIR="${GSKY_CONFIG_DIR:-$HOME/.config/gsky}"
 CONFIG_FILE="$CONFIG_DIR/config.env"
+SSH_ERR_FILE=""
+
+cleanup() {
+  if [[ -n "${SSH_ERR_FILE:-}" && -f "$SSH_ERR_FILE" ]]; then
+    rm -f "$SSH_ERR_FILE"
+  fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 DEFAULT_MACHINE_TYPE="e2-micro"
 DEFAULT_BOOT_DISK_TYPE="pd-standard"
@@ -522,6 +533,8 @@ enroll_with_authkey() {
   local project="$1"
   local attempts="${GSKY_SSH_RETRY_ATTEMPTS:-10}"
   local delay="${GSKY_SSH_RETRY_DELAY:-5}"
+  SSH_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/gsky-ssh-err.XXXXXX")"
+  local ssh_err="$SSH_ERR_FILE"
   local remote_cmd
   remote_cmd="$(cat <<'EOF'
 set -eu
@@ -534,22 +547,43 @@ while [ "$i" -lt 30 ]; do
   if command -v tailscale >/dev/null 2>&1 && systemctl is-active --quiet tailscaled; then
     break
   fi
+  if ! command -v tailscale >/dev/null 2>&1; then
+    startup_state="$(systemctl is-active google-startup-scripts.service 2>/dev/null || true)"
+    if [ "$startup_state" != "activating" ] && ! systemctl is-active --quiet google-startup-scripts.service; then
+      started_ts="$(systemctl show -p ExecMainStartTimestampMonotonic --value google-startup-scripts.service 2>/dev/null || echo 0)"
+      if [ "$startup_state" = "failed" ] || [ "${started_ts:-0}" != "0" ]; then
+        echo "Startup script finished (state: ${startup_state:-unknown}) without installing tailscale. Last 10 journal lines:" >&2
+        sudo journalctl -u google-startup-scripts.service --no-pager -n 10 >&2 || true
+        exit 42
+      fi
+    fi
+  fi
   i=$((i + 1))
   sleep 2
 done
+if ! command -v tailscale >/dev/null 2>&1; then
+  echo "Timed out waiting for tailscale installation. Last 10 journal lines:" >&2
+  sudo journalctl -u google-startup-scripts.service --no-pager -n 10 >&2 || true
+  exit 42
+fi
 sudo tailscale up --advertise-exit-node --auth-key="$(cat "$key_file")"
 EOF
 )"
 
   echo "TS_AUTHKEY detected in environment; enrolling $INSTANCE_NAME over IAP SSH..."
   local attempt=1
+  local ssh_rc=0
   while [[ "$attempt" -le "$attempts" ]]; do
-    if printf '%s\n' "$TS_AUTHKEY" | gcloud compute ssh "$INSTANCE_NAME" \
+    ssh_rc=0
+    printf '%s\n' "$TS_AUTHKEY" | gcloud compute ssh "$INSTANCE_NAME" \
       --project="$project" \
       --zone="$ZONE" \
       --tunnel-through-iap \
       --quiet \
-      --command="$remote_cmd"; then
+      --command="$remote_cmd" 2>"$ssh_err" || ssh_rc=$?
+
+    if [[ "$ssh_rc" -eq 0 ]]; then
+      rm -f "$ssh_err"
       echo ""
       echo "Automated Tailscale enrollment succeeded for $INSTANCE_NAME."
       echo "Approve the exit node in the Tailscale Admin Console (unless auto-approved by ACL/tag):"
@@ -557,14 +591,25 @@ EOF
       print_cost_reminder
       return 0
     fi
+
+    if [[ "$ssh_rc" -eq 42 ]]; then
+      echo "Startup script on $INSTANCE_NAME failed to install Tailscale; aborting enrollment." >&2
+      [[ -s "$ssh_err" ]] && cat "$ssh_err" >&2
+      rm -f "$ssh_err"
+      print_manual_enrollment "$project" >&2
+      return 1
+    fi
+
     if [[ "$attempt" -lt "$attempts" ]]; then
-      echo "Waiting for IAP SSH on $INSTANCE_NAME (attempt $attempt/$attempts)..." >&2
+      echo "Waiting for $INSTANCE_NAME to finish booting SSH (attempt $attempt/$attempts)..."
       sleep "$delay"
     fi
     attempt=$((attempt + 1))
   done
 
   echo "Automatic enrollment failed after $attempts attempts." >&2
+  [[ -s "$ssh_err" ]] && cat "$ssh_err" >&2
+  rm -f "$ssh_err"
   print_manual_enrollment "$project" >&2
   return 1
 }

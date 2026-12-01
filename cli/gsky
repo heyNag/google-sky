@@ -749,13 +749,13 @@ EOF
     local model_choice=""
     while true; do
       if [[ "$default_spot" -eq 1 ]]; then
-        if ! read -r -p "Provisioning model — [1] Standard, [2] Spot (recommended) [2]: " model_choice; then
+        if ! read -r -p "Provisioning model — [1] Standard, [2] Spot (recommended) [default: 2]: " model_choice; then
           echo ""
           echo "Aborted."
           return 1
         fi
       else
-        if ! read -r -p "Provisioning model — [1] Standard (default), [2] Spot [1]: " model_choice; then
+        if ! read -r -p "Provisioning model — [1] Standard, [2] Spot [default: 1]: " model_choice; then
           echo ""
           echo "Aborted."
           return 1

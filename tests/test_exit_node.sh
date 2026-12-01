@@ -133,6 +133,41 @@ case "$scenario" in
     esac
     ;;
 
+  provision_authkey_all_fail|provision_authkey_startup_failed)
+    case "$cmd" in
+      "services list "*)
+        echo "compute.googleapis.com"
+        exit 0
+        ;;
+      "compute firewall-rules describe")
+        exit 0
+        ;;
+      "compute instances describe")
+        exit 1
+        ;;
+      "compute instances create")
+        exit 0
+        ;;
+      "compute ssh "*)
+        stdin_data="$(cat)"
+        printf '%s' "$stdin_data" > "$state_dir/ssh_stdin.txt"
+        count=0
+        if [[ -f "$state_dir/ssh_attempts" ]]; then
+          count="$(cat "$state_dir/ssh_attempts")"
+        fi
+        count=$((count + 1))
+        printf '%s' "$count" > "$state_dir/ssh_attempts"
+        if [[ "$scenario" == "provision_authkey_startup_failed" ]]; then
+          echo "Startup script finished (state: failed) without installing tailscale. Last 10 journal lines:" >&2
+          echo "Dec 01 15:00:00 gc-exit-bangkok startup-script[412]: curl: (28) Connection timed out" >&2
+          exit 42
+        fi
+        echo "ERROR: (gcloud.compute.ssh) Connection refused" >&2
+        exit 255
+        ;;
+    esac
+    ;;
+
   provision_reuse_fw)
     case "$cmd" in
       "services list "*)
@@ -471,7 +506,7 @@ PY
 startup_src="$(cat "$STARTUP")"
 assert_contains "$startup_src" "net.ipv4.ip_forward = 1" "startup: enables IPv4 forwarding"
 assert_contains "$startup_src" "net.ipv6.conf.all.forwarding = 1" "startup: enables IPv6 forwarding"
-assert_contains "$startup_src" "https://tailscale.com/install.sh" "startup: installs Tailscale"
+assert_contains "$startup_src" "curl -4 -fsSL --connect-timeout 15 --retry 5 --retry-delay 3 --retry-all-errors https://tailscale.com/install.sh | sh" "startup: hardened IPv4 curl download with timeout and retries"
 assert_contains "$startup_src" "systemctl enable --now tailscaled" "startup: enables tailscaled"
 assert_not_contains "$startup_src" "TS_AUTHKEY" "startup: never embeds TS_AUTHKEY in VM metadata"
 
@@ -683,13 +718,33 @@ assert_not_contains "$LAST_LOG" "firewall-rules create" "provision_existing: ski
 assert_not_contains "$LAST_LOG" "instances create" "provision_existing: skips existing VM"
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_existing: still prints manual enrollment command"
 
-# --- Provisioning: optional TS_AUTHKEY retry behavior ---
+# --- Provisioning: optional TS_AUTHKEY retry behavior & fail-fast startup check ---
 run_cmd "provision_authkey" "provision_authkey" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION_US"
 assert_eq "$LAST_RC" "0" "provision_authkey: exit code 0 after retry"
+assert_eq "$LAST_ERR" "" "provision_authkey: suppresses gcloud compute ssh stderr during normal boot retries"
+assert_contains "$LAST_OUT" "Waiting for gc-exit-us-west1 to finish booting SSH (attempt 1/3)..." "provision_authkey: prints clean single-line boot wait status"
 assert_contains "$LAST_LOG" "compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap" "provision_authkey: enrolls via IAP SSH"
+assert_contains "$LAST_LOG" "google-startup-scripts.service" "provision_authkey: remote check inspects google-startup-scripts.service"
+assert_contains "$LAST_LOG" "sudo journalctl -u google-startup-scripts.service --no-pager -n 10" "provision_authkey: remote check prints last 10 journal lines on startup failure"
 assert_not_contains "$LAST_LOG" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY never leaks into gcloud argv"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY streamed over stdin"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "2" "provision_authkey: retried after transient SSH failure"
+
+run_cmd "provision_authkey_all_fail" "provision_authkey_all_fail" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION_US"
+assert_eq "$LAST_RC" "1" "provision_authkey_all_fail: exits 1 after exhausting retries"
+assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "3" "provision_authkey_all_fail: attempted all 3 retries"
+assert_contains "$LAST_OUT" "Waiting for gc-exit-us-west1 to finish booting SSH (attempt 1/3)..." "provision_authkey_all_fail: printed clean status for attempt 1"
+assert_contains "$LAST_OUT" "Waiting for gc-exit-us-west1 to finish booting SSH (attempt 2/3)..." "provision_authkey_all_fail: printed clean status for attempt 2"
+assert_contains "$LAST_ERR" "Automatic enrollment failed after 3 attempts." "provision_authkey_all_fail: reports failure count"
+assert_contains "$LAST_ERR" "ERROR: (gcloud.compute.ssh) Connection refused" "provision_authkey_all_fail: dumps captured stderr only after all retries fail"
+assert_contains "$LAST_ERR" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_authkey_all_fail: prints manual fallback command"
+
+run_cmd "provision_authkey_startup_failed" "provision_authkey_startup_failed" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=10 "$PROVISION" bangkok --spot
+assert_eq "$LAST_RC" "1" "provision_authkey_startup_failed: exits 1 immediately on exit 42"
+assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "1" "provision_authkey_startup_failed: fails fast on attempt 1 without retrying"
+assert_not_contains "$LAST_OUT" "finish booting SSH" "provision_authkey_startup_failed: does not print boot retry status"
+assert_contains "$LAST_ERR" "Startup script on gc-exit-bangkok failed to install Tailscale; aborting enrollment." "provision_authkey_startup_failed: prints fail-fast error"
+assert_contains "$LAST_ERR" "curl: (28) Connection timed out" "provision_authkey_startup_failed: prints captured startup journal lines"
 
 # --- Provisioning: missing config/project fails cleanly ---
 missing_rc=0
@@ -850,9 +905,10 @@ assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "pty_create_us_west1
 assert_not_contains "$LAST_LOG" "compute ssh" "pty_create_us_west1: skips authkey SSH when user presses Enter"
 
 run_cmd_pty "pty_create_bangkok_default_spot_silent_key" "provision_reuse_fw" \
-  $'Location [1-10, q to cancel]: |5\nSpot (recommended) [2]: |\nSILENT:browser login): |tskey-auth-pty-secret' \
+  $'Location [1-10, q to cancel]: |5\nSpot (recommended) [default: 2]: |\nSILENT:browser login): |tskey-auth-pty-secret' \
   env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
 assert_eq "$LAST_RC" "0" "pty_create_bangkok_default_spot_silent_key: exit code 0"
+assert_contains "$LAST_OUT" "[default: 2]" "pty_create_bangkok_default_spot_silent_key: explicitly displays [default: 2]"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "pty_create_bangkok_default_spot_silent_key: creates gc-exit-bangkok"
 assert_contains "$LAST_LOG" "--zone=asia-southeast3-a" "pty_create_bangkok_default_spot_silent_key: uses asia-southeast3-a"
 assert_contains "$LAST_LOG" "--machine-type=n4-highcpu-2" "pty_create_bangkok_default_spot_silent_key: uses n4-highcpu-2"
@@ -864,16 +920,17 @@ assert_not_contains "$LAST_LOG" "tskey-auth-pty-secret" "pty_create_bangkok_defa
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-pty-secret" "pty_create_bangkok_default_spot_silent_key: passes prompted auth key to provision.sh"
 
 run_cmd_pty "pty_create_mumbai_default_std_env_key" "provision_reuse_fw" \
-  $'Location [1-10, q to cancel]:|2\nStandard (default), [2] Spot [1]:|' \
+  $'Location [1-10, q to cancel]:|2\n[1] Standard, [2] Spot [default: 1]:|' \
   env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-env-preset" GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
 assert_eq "$LAST_RC" "0" "pty_create_mumbai_default_std_env_key: exit code 0"
+assert_contains "$LAST_OUT" "[default: 1]" "pty_create_mumbai_default_std_env_key: explicitly displays [default: 1]"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-mumbai" "pty_create_mumbai_default_std_env_key: creates gc-exit-mumbai"
 assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "pty_create_mumbai_default_std_env_key: defaults e2-micro region to Standard on Enter"
 assert_not_contains "$LAST_OUT" "Optional Tailscale auth key" "pty_create_mumbai_default_std_env_key: skips authkey prompt when TS_AUTHKEY already set in env"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-env-preset" "pty_create_mumbai_default_std_env_key: uses env TS_AUTHKEY"
 
 run_cmd_pty "pty_create_custom_zone" "provision_reuse_fw" \
-  $'Location [1-10, q to cancel]:|10\nGCP zone|europe-north1-a\nOptional city/name slug|finland\nStandard (default), [2] Spot [1]:|2\nOptional Tailscale auth key|' \
+  $'Location [1-10, q to cancel]:|10\nGCP zone|europe-north1-a\nOptional city/name slug|finland\n[1] Standard, [2] Spot [default: 1]:|2\nOptional Tailscale auth key|' \
   env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
 assert_eq "$LAST_RC" "0" "pty_create_custom_zone: exit code 0"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-finland" "pty_create_custom_zone: creates gc-exit-finland"
