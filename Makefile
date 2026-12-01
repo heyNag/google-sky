@@ -5,7 +5,10 @@ PREFIX ?= $(HOME)/.local/bin
 check:
 	bash -n cli/gsky
 	bash -n infra/tailscale/startup.sh
+	bash -n infra/tailscale/provision.sh
 	bash -n infra/tailscale/provision-us-west1.sh
+	bash -n infra/tailscale/provision-mumbai.sh
+	bash -n infra/tailscale/provision-delhi.sh
 	bash -n tests/test_gsky_status.sh
 	bash -n tests/test_exit_node.sh
 	python3 -m py_compile platform/stop-billing/main.py

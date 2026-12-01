@@ -534,7 +534,8 @@ cmd_exit_node_list() {
   if ! gcloud compute instances list \
     --project="$GSKY_INFRA_PROJECT" \
     --filter="labels.service=tailscale" \
-    --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),status,networkInterfaces[].accessConfigs[0].natIP.notnull().list())" \
+    --sort-by="name" \
+    --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),scheduling.provisioningModel,status,networkInterfaces[].accessConfigs[0].natIP.notnull().list())" \
     --quiet >"$raw" 2>"$err"; then
     if is_api_disabled_error "$err"; then
       echo "No exit nodes found (compute.googleapis.com is not enabled in $GSKY_INFRA_PROJECT)."
@@ -552,9 +553,10 @@ cmd_exit_node_list() {
   awk -F'\t' 'NF > 0 && $1 != "" {
     zone = ($2 != "" ? $2 : "-")
     mtype = ($3 != "" ? $3 : "-")
-    status = ($4 != "" ? $4 : "-")
-    ip = ($5 != "" ? $5 : "-")
-    printf "%s\t%s\t%s\t%s\t%s\n", $1, zone, mtype, status, ip
+    model = ($4 != "" ? $4 : "STANDARD")
+    status = ($5 != "" ? $5 : "-")
+    ip = ($6 != "" ? $6 : "-")
+    printf "%s\t%s\t%s\t%s\t%s\t%s\n", $1, zone, mtype, model, status, ip
   }' "$raw" > "$tsv"
 
   if [[ ! -s "$tsv" ]]; then
@@ -562,7 +564,7 @@ cmd_exit_node_list() {
     return 0
   fi
 
-  print_tsv_table "NAME${tab}ZONE${tab}MACHINE_TYPE${tab}STATUS${tab}EXTERNAL_IP" "$tsv"
+  print_tsv_table "NAME${tab}ZONE${tab}MACHINE_TYPE${tab}MODEL${tab}STATUS${tab}EXTERNAL_IP" "$tsv"
 }
 
 cmd_exit_node_power() {
@@ -626,6 +628,7 @@ cmd_exit_node_power() {
   require_infra_project
   GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-node.XXXXXX")"
   local raw="$GSKY_TMPDIR/match.raw"
+  local matches="$GSKY_TMPDIR/matches.tsv"
   local err="$GSKY_TMPDIR/match.err"
   local tab=$'\t'
   local filter="name=${name} AND labels.service=tailscale"
@@ -634,7 +637,7 @@ cmd_exit_node_power() {
     compute instances list
     "--project=$GSKY_INFRA_PROJECT"
     "--filter=$filter"
-    "--format=value[separator=\"${tab}\"](zone.basename(),status)"
+    "--format=value[separator=\"${tab}\"](name,zone.basename(),status)"
     --quiet
   )
   if [[ -n "$explicit_zone" ]]; then
@@ -650,8 +653,10 @@ cmd_exit_node_power() {
     return 1
   fi
 
+  awk -F'\t' -v target="$name" 'NF > 0 && $1 == target { printf "%s\t%s\n", $2, $3 }' "$raw" > "$matches"
+
   local match_count
-  match_count="$(awk 'NF > 0 { c++ } END { print c + 0 }' "$raw")"
+  match_count="$(awk 'NF > 0 { c++ } END { print c + 0 }' "$matches")"
   if [[ "$match_count" -eq 0 ]]; then
     if [[ -n "$explicit_zone" ]]; then
       echo "Exit node '$name' not found in $GSKY_INFRA_PROJECT ($explicit_zone) with label service=tailscale." >&2
@@ -663,19 +668,19 @@ cmd_exit_node_power() {
 
   if [[ "$match_count" -gt 1 ]]; then
     echo "Multiple exit nodes named '$name' found in $GSKY_INFRA_PROJECT; re-run with --zone=<zone>:" >&2
-    awk -F'\t' 'NF > 0 { printf "  %s (%s)\n", $1, $2 }' "$raw" >&2
+    awk -F'\t' 'NF > 0 { printf "  %s (%s)\n", $1, $2 }' "$matches" >&2
     return 1
   fi
 
   local zone status
-  zone="$(awk -F'\t' 'NF > 0 { print $1; exit }' "$raw")"
-  status="$(awk -F'\t' 'NF > 0 { print $2; exit }' "$raw")"
+  zone="$(awk -F'\t' 'NF > 0 { print $1; exit }' "$matches")"
+  status="$(awk -F'\t' 'NF > 0 { print $2; exit }' "$matches")"
 
   if [[ "$action" == "start" && "$status" == "RUNNING" ]]; then
     echo "Exit node '$name' ($zone) is already RUNNING."
     return 0
   fi
-  if [[ "$action" == "stop" && "$status" == "TERMINATED" ]]; then
+  if [[ "$action" == "stop" && ( "$status" == "TERMINATED" || "$status" == "STOPPED" ) ]]; then
     echo "Exit node '$name' ($zone) is already stopped ($status)."
     return 0
   fi

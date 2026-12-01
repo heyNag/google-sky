@@ -2,53 +2,63 @@
 
 Account-agnostic provisioning scripts for personal Tailscale exit nodes in `GSKY_INFRA_PROJECT` (`*-infra`).
 
-## Always Free US Exit Node (`gc-exit-us-west1`)
+## Supported Profiles
 
-[`provision-us-west1.sh`](provision-us-west1.sh) provisions a single Always Free Compute Engine VM using the maximum Google Cloud Always Free configuration:
+[`provision.sh`](provision.sh) provisions exit nodes across three profiles (also exposed via thin convenience wrappers):
 
-- **Instance:** `gc-exit-us-west1` in `us-west1-b`
-- **Machine type:** Non-preemptible `e2-micro` (`--provisioning-model=STANDARD`)
-- **Boot disk:** `30GB` Standard persistent disk (`pd-standard`, Debian 12)
-- **Networking:** `--network-tier=STANDARD`, ephemeral external IP (no static IP), `--can-ip-forward`
-- **Identity & metadata:** `--no-service-account --no-scopes`, secret-free [`startup.sh`](startup.sh) enabling IPv4 + IPv6 forwarding and installing Tailscale
+| Profile | Wrapper | Instance | Zone | Machine | Disk | Provisioning | Usage Pattern |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `us-west1` (`us`) | [`provision-us-west1.sh`](provision-us-west1.sh) | `gc-exit-us-west1` | `us-west1-b` | `e2-micro` | `30GB pd-standard` | `STANDARD` only | Always Free (can stay running) |
+| `mumbai` (`asia-south1`) | [`provision-mumbai.sh`](provision-mumbai.sh) | `gc-exit-mumbai` | `asia-south1-b` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop when idle) |
+| `delhi` (`asia-south2`) | [`provision-delhi.sh`](provision-delhi.sh) | `gc-exit-delhi` | `asia-south2-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop when idle) |
+
+All nodes share the same baseline hardening and networking:
+- **OS & network:** Debian 12, `--network-tier=STANDARD`, ephemeral external IP (no static IP), `--can-ip-forward`
+- **Identity & startup:** `--no-service-account --no-scopes`, secret-free [`startup.sh`](startup.sh) enabling IPv4 + IPv6 forwarding and installing/enabling `tailscaled`
 - **Tags & labels:** network tag `tailscale-exit`, label `service=tailscale`
-- **VPC firewall rules** (scoped to `tailscale-exit`):
+- **Shared VPC firewall rules** (scoped to `tailscale-exit`, created idempotently on first run):
   - `allow-tailscale-udp` (priority `1000`): allow `udp:41641` from `0.0.0.0/0` for direct WireGuard connections
   - `allow-tailscale-iap-ssh` (priority `1000`): allow `tcp:22` **only** from Google IAP (`35.235.240.0/20`)
   - `deny-tailscale-public-ssh` (priority `1100`): deny `tcp:22` from `0.0.0.0/0` (overrides `default-allow-ssh` so port 22 is never exposed publicly)
+- **Spot preemption safety:** Passing `--spot` on `mumbai` or `delhi` sets `--provisioning-model=SPOT --instance-termination-action=STOP` (stopping rather than deleting the VM on preemption so Tailscale state stays intact). `--spot` is disallowed on `us-west1` to preserve Always Free eligibility.
 
-### Provision & Enroll (Default Interactive Login)
+## Provision & Enroll (Default Interactive Login)
 
 ```bash
+# Always Free US node
 ./infra/tailscale/provision-us-west1.sh
+
+# On-demand India nodes (standard or Spot VM)
+./infra/tailscale/provision-mumbai.sh          # or: ./infra/tailscale/provision.sh mumbai --spot
+./infra/tailscale/provision-delhi.sh           # or: ./infra/tailscale/provision.sh delhi --spot
 ```
 
 After the VM finishes booting (~30–60s), run the IAP SSH command printed by the script to complete one-time browser login:
 
 ```bash
-gcloud compute ssh gc-exit-us-west1 --project=<infra-project> --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"
+gcloud compute ssh <instance-name> --project=<infra-project> --zone=<zone> --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"
 ```
 
 Then approve the exit node in the [Tailscale Admin Console](https://login.tailscale.com/admin/machines).
 
-### Optional Automated Enrollment (`TS_AUTHKEY`)
+## Optional Automated Enrollment (`TS_AUTHKEY`)
 
-If you prefer non-interactive enrollment, pass a one-time Tailscale auth key via the environment (for example from 1Password) at creation time:
+Pass a one-time Tailscale auth key via the environment (for example from 1Password) at creation time:
 
 ```bash
-TS_AUTHKEY="tskey-auth-..." ./infra/tailscale/provision-us-west1.sh
+TS_AUTHKEY="tskey-auth-..." ./infra/tailscale/provision-mumbai.sh --spot
 ```
 
-`TS_AUTHKEY` is streamed over IAP SSH stdin and never written to git, `~/.config/gsky/config.env`, or VM metadata.
+`TS_AUTHKEY` is streamed over IAP SSH stdin and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.
 
-### Day-to-Day Control
+## Day-to-Day Control
+
+Keep on-demand India nodes stopped when idle so they don't burn Cloud credits:
 
 ```bash
 gsky exit-node list
-gsky exit-node stop gc-exit-us-west1
-gsky exit-node start gc-exit-us-west1
+gsky exit-node start gc-exit-mumbai
+gsky exit-node stop gc-exit-mumbai
+gsky exit-node start gc-exit-delhi
+gsky exit-node stop gc-exit-delhi
 ```
-
-## Deferred Follow-Up
-
-On-demand regional exit nodes (e.g., `gc-exit-mumbai` in `asia-south1` or `gc-exit-delhi` in `asia-south2`, kept stopped when idle) are deferred to a later follow-up and will reuse the shared `tailscale-exit` tag, `service=tailscale` label, and firewall rules created here.

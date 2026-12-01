@@ -43,32 +43,38 @@ gsky relink
 # Redeploy platform/stop-billing after editing main.py
 gsky deploy-killswitch
 
-# Manage Tailscale exit nodes in *-infra
+# Manage Tailscale exit nodes in *-infra (across US, Mumbai, and Delhi)
 gsky exit-node list
-gsky exit-node stop gc-exit-us-west1
-gsky exit-node start gc-exit-us-west1
+gsky exit-node start gc-exit-mumbai
+gsky exit-node stop gc-exit-mumbai
+gsky exit-node start gc-exit-delhi
+gsky exit-node stop gc-exit-delhi
 ```
 
-## Tailscale Exit Node (Always Free US)
+## Tailscale Exit Nodes (Always Free US + On-Demand India)
 
-Provision `gc-exit-us-west1` (`e2-micro`, `us-west1-b`, `30GB pd-standard`, `STANDARD` network tier, ephemeral IP, UDP `41641` + IAP-only SSH):
+All nodes share the `tailscale-exit` firewall rules (UDP `41641`, IAP-only TCP `22`, deny public SSH), `service=tailscale` label, `--no-service-account --no-scopes`, `STANDARD` network tier, and ephemeral external IP:
 
 ```bash
-# Default: interactive one-time browser login (prints IAP SSH enrollment command)
+# Always Free US node (e2-micro, us-west1-b, 30GB pd-standard, STANDARD)
 ./infra/tailscale/provision-us-west1.sh
 
-# Enroll over IAP SSH (printed by the provisioning script)
-gcloud compute ssh gc-exit-us-west1 \
+# On-demand India nodes (e2-micro, 10GB pd-standard; add --spot for Spot VM pricing)
+./infra/tailscale/provision-mumbai.sh            # asia-south1-b (or --spot)
+./infra/tailscale/provision-delhi.sh             # asia-south2-a (or --spot)
+
+# Default interactive enrollment over IAP SSH (printed by the provisioning script)
+gcloud compute ssh <instance-name> \
   --project=<infra-project> \
-  --zone=us-west1-b \
+  --zone=<zone> \
   --tunnel-through-iap \
   --command="sudo tailscale up --advertise-exit-node"
 
 # Optional automated enrollment (never persist TS_AUTHKEY in git or config.env)
-TS_AUTHKEY="tskey-auth-..." ./infra/tailscale/provision-us-west1.sh
+TS_AUTHKEY="tskey-auth-..." ./infra/tailscale/provision-mumbai.sh --spot
 ```
 
-Approve the exit node in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`). On-demand India exit nodes (`gc-exit-mumbai` / `gc-exit-delhi`) are deferred to a future follow-up.
+Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`), and keep `gc-exit-mumbai` / `gc-exit-delhi` stopped (`gsky exit-node stop <name>`) when not in use.
 
 ## Console & Credits Portals
 

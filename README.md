@@ -45,7 +45,7 @@ google-sky/
 │   └── runbook.md            # Bookmarks, Pro/Ultra budget commands, recovery steps
 ├── infra/
 │   ├── README.md             # Personal GCP infrastructure overview
-│   └── tailscale/            # Always Free US Tailscale exit node (gc-exit-us-west1)
+│   └── tailscale/            # Always Free US & on-demand India Tailscale exit-node provisioners
 ├── platform/
 │   └── stop-billing/         # Two-tier Gen2 Cloud Run billing kill-switch
 └── tests/

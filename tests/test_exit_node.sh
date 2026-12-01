@@ -4,7 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GSKY="$REPO_ROOT/cli/gsky"
-PROVISION="$REPO_ROOT/infra/tailscale/provision-us-west1.sh"
+PROVISION="$REPO_ROOT/infra/tailscale/provision.sh"
+PROVISION_US="$REPO_ROOT/infra/tailscale/provision-us-west1.sh"
+PROVISION_MUMBAI="$REPO_ROOT/infra/tailscale/provision-mumbai.sh"
+PROVISION_DELHI="$REPO_ROOT/infra/tailscale/provision-delhi.sh"
 STARTUP="$REPO_ROOT/infra/tailscale/startup.sh"
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-test.XXXXXX")"
@@ -81,9 +84,11 @@ cmd="${1:-} ${2:-} ${3:-}"
 tab=$'\t'
 
 zones=""
+filter=""
 for arg in "$@"; do
   case "$arg" in
     --zones=*) zones="${arg#--zones=}" ;;
+    --filter=*) filter="${arg#--filter=}" ;;
   esac
 done
 
@@ -128,6 +133,30 @@ case "$scenario" in
     esac
     ;;
 
+  provision_reuse_fw)
+    case "$cmd" in
+      "services list "*)
+        echo "compute.googleapis.com"
+        exit 0
+        ;;
+      "compute firewall-rules describe")
+        exit 0
+        ;;
+      "compute instances describe")
+        exit 1
+        ;;
+      "compute instances create")
+        exit 0
+        ;;
+      "compute ssh "*)
+        stdin_data="$(cat)"
+        printf '%s' "$stdin_data" > "$state_dir/ssh_stdin.txt"
+        echo "Tailscale up OK"
+        exit 0
+        ;;
+    esac
+    ;;
+
   provision_existing)
     case "$cmd" in
       "services list "*)
@@ -143,11 +172,12 @@ case "$scenario" in
     esac
     ;;
 
-  exit_list_mixed)
+  exit_list_multiregion)
     case "$cmd" in
       "compute instances list")
-        printf 'gc-exit-us-west1%sus-west1-b%se2-micro%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab"
-        printf 'gc-exit-backup%sus-central1-a%se2-micro%sTERMINATED%s\n' "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-delhi%sasia-south2-a%se2-micro%sSTANDARD%sTERMINATED%s\n' "$tab" "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-mumbai%sasia-south1-b%se2-micro%sSPOT%sRUNNING%s34.93.10.20\n' "$tab" "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-us-west1%sus-west1-b%se2-micro%s%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab" "$tab"
         exit 0
         ;;
     esac
@@ -172,10 +202,34 @@ case "$scenario" in
     esac
     ;;
 
+  exit_multiregion_power)
+    case "$cmd" in
+      "compute instances list")
+        case "$filter" in
+          *"name=gc-exit-us-west1 "*)
+            printf 'gc-exit-us-west1%sus-west1-b%sRUNNING\n' "$tab" "$tab"
+            ;;
+          *"name=gc-exit-mumbai "*)
+            # Include a prefix-similar name to verify exact-match filtering in awk
+            printf 'gc-exit-mumbai%sasia-south1-b%sTERMINATED\n' "$tab" "$tab"
+            printf 'gc-exit-mumbai-2%sasia-south1-b%sRUNNING\n' "$tab" "$tab"
+            ;;
+          *"name=gc-exit-delhi "*)
+            printf 'gc-exit-delhi%sasia-south2-a%sRUNNING\n' "$tab" "$tab"
+            ;;
+        esac
+        exit 0
+        ;;
+      "compute instances start"|"compute instances stop")
+        exit 0
+        ;;
+    esac
+    ;;
+
   exit_stopped)
     case "$cmd" in
       "compute instances list")
-        printf 'us-west1-b%sTERMINATED\n' "$tab"
+        printf 'gc-exit-us-west1%sus-west1-b%sTERMINATED\n' "$tab" "$tab"
         exit 0
         ;;
       "compute instances start")
@@ -187,7 +241,7 @@ case "$scenario" in
   exit_running)
     case "$cmd" in
       "compute instances list")
-        printf 'us-west1-b%sRUNNING\n' "$tab"
+        printf 'gc-exit-us-west1%sus-west1-b%sRUNNING\n' "$tab" "$tab"
         exit 0
         ;;
       "compute instances stop")
@@ -208,10 +262,10 @@ case "$scenario" in
     case "$cmd" in
       "compute instances list")
         if [[ "$zones" == "us-west1-b" ]]; then
-          printf 'us-west1-b%sRUNNING\n' "$tab"
+          printf 'dup-node%sus-west1-b%sRUNNING\n' "$tab" "$tab"
         else
-          printf 'us-west1-b%sRUNNING\n' "$tab"
-          printf 'us-central1-a%sRUNNING\n' "$tab"
+          printf 'dup-node%sus-west1-b%sRUNNING\n' "$tab" "$tab"
+          printf 'dup-node%sasia-south1-b%sRUNNING\n' "$tab" "$tab"
         fi
         exit 0
         ;;
@@ -262,7 +316,7 @@ assert_contains "$startup_src" "systemctl enable --now tailscaled" "startup: ena
 assert_not_contains "$startup_src" "TS_AUTHKEY" "startup: never embeds TS_AUTHKEY in VM metadata"
 
 # --- Provisioning: fresh Always Free US exit node (interactive default) ---
-run_cmd "provision_fresh" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION"
+run_cmd "provision_fresh" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US"
 assert_eq "$LAST_RC" "0" "provision_fresh: exit code 0"
 assert_eq "$LAST_ERR" "" "provision_fresh: empty stderr"
 assert_contains "$LAST_LOG" "services enable compute.googleapis.com --project=demo-infra" "provision_fresh: enables Compute Engine API"
@@ -283,20 +337,86 @@ assert_contains "$LAST_LOG" "--labels=service=tailscale" "provision_fresh: attac
 assert_contains "$LAST_LOG" "--no-service-account --no-scopes" "provision_fresh: least-privilege no SA/scopes"
 assert_contains "$LAST_LOG" "--metadata-from-file=startup-script=$STARTUP" "provision_fresh: uses startup.sh"
 assert_not_contains "$LAST_LOG" "--preemptible" "provision_fresh: never preemptible"
+assert_not_contains "$LAST_LOG" "--instance-termination-action" "provision_fresh: no spot termination action"
 assert_not_contains "$LAST_LOG" "--address" "provision_fresh: uses ephemeral external IP (no static IP)"
 assert_not_contains "$LAST_LOG" "compute ssh" "provision_fresh: default interactive mode does not SSH automatically"
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_fresh: prints exact interactive IAP SSH command"
+assert_not_contains "$LAST_OUT" "stop it when idle" "provision_fresh: Always Free US node does not print on-demand stop reminder"
 
-# --- Provisioning: idempotent re-run ---
-run_cmd "provision_existing" "provision_existing" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION"
+# --- Provisioning: US node rejects --spot ---
+run_cmd "provision_us_spot_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --spot
+assert_eq "$LAST_RC" "1" "provision_us_spot_rejected: exits 1"
+assert_contains "$LAST_ERR" "--spot is not allowed for us-west1" "provision_us_spot_rejected: explains Always Free rule"
+assert_eq "$LAST_LOG" "" "provision_us_spot_rejected: makes no gcloud calls"
+
+# --- Provisioning: Mumbai on-demand (standard & --spot) ---
+run_cmd "provision_mumbai_std" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_MUMBAI"
+assert_eq "$LAST_RC" "0" "provision_mumbai_std: exit code 0"
+assert_eq "$LAST_ERR" "" "provision_mumbai_std: empty stderr"
+assert_not_contains "$LAST_LOG" "firewall-rules create" "provision_mumbai_std: reuses existing tailscale-exit firewall rules"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-mumbai" "provision_mumbai_std: creates gc-exit-mumbai"
+assert_contains "$LAST_LOG" "--zone=asia-south1-b" "provision_mumbai_std: uses asia-south1-b"
+assert_contains "$LAST_LOG" "--machine-type=e2-micro" "provision_mumbai_std: uses e2-micro"
+assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "provision_mumbai_std: defaults to STANDARD"
+assert_contains "$LAST_LOG" "--boot-disk-type=pd-standard" "provision_mumbai_std: pd-standard boot disk"
+assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "provision_mumbai_std: 10GB boot disk"
+assert_contains "$LAST_LOG" "--network-tier=STANDARD" "provision_mumbai_std: STANDARD network tier"
+assert_contains "$LAST_LOG" "--tags=tailscale-exit" "provision_mumbai_std: reuses tailscale-exit tag"
+assert_contains "$LAST_LOG" "--labels=service=tailscale" "provision_mumbai_std: attaches service=tailscale label"
+assert_contains "$LAST_LOG" "--no-service-account --no-scopes" "provision_mumbai_std: least-privilege no SA/scopes"
+assert_not_contains "$LAST_LOG" "--instance-termination-action" "provision_mumbai_std: no spot flag in standard mode"
+assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-mumbai --project=demo-infra --zone=asia-south1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_mumbai_std: prints exact IAP SSH command"
+assert_contains "$LAST_OUT" "gsky exit-node stop gc-exit-mumbai" "provision_mumbai_std: prints stop-when-idle reminder"
+
+run_cmd "provision_mumbai_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_MUMBAI" --spot
+assert_eq "$LAST_RC" "0" "provision_mumbai_spot: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-mumbai" "provision_mumbai_spot: creates gc-exit-mumbai"
+assert_contains "$LAST_LOG" "--zone=asia-south1-b" "provision_mumbai_spot: uses asia-south1-b"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "provision_mumbai_spot: uses SPOT provisioning model"
+assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "provision_mumbai_spot: stops VM on preemption"
+assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "provision_mumbai_spot: 10GB boot disk"
+
+# --- Provisioning: Delhi on-demand (standard & --spot, plus --region flag & TS_AUTHKEY) ---
+run_cmd "provision_delhi_std" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_DELHI"
+assert_eq "$LAST_RC" "0" "provision_delhi_std: exit code 0"
+assert_eq "$LAST_ERR" "" "provision_delhi_std: empty stderr"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-delhi" "provision_delhi_std: creates gc-exit-delhi"
+assert_contains "$LAST_LOG" "--zone=asia-south2-a" "provision_delhi_std: uses asia-south2-a"
+assert_contains "$LAST_LOG" "--machine-type=e2-micro" "provision_delhi_std: uses e2-micro"
+assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "provision_delhi_std: defaults to STANDARD"
+assert_contains "$LAST_LOG" "--boot-disk-type=pd-standard" "provision_delhi_std: pd-standard boot disk"
+assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "provision_delhi_std: 10GB boot disk"
+assert_contains "$LAST_LOG" "--network-tier=STANDARD" "provision_delhi_std: STANDARD network tier"
+assert_contains "$LAST_LOG" "--tags=tailscale-exit" "provision_delhi_std: reuses tailscale-exit tag"
+assert_contains "$LAST_LOG" "--labels=service=tailscale" "provision_delhi_std: attaches service=tailscale label"
+assert_contains "$LAST_LOG" "--no-service-account --no-scopes" "provision_delhi_std: least-privilege no SA/scopes"
+assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-delhi --project=demo-infra --zone=asia-south2-a --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_delhi_std: prints exact IAP SSH command"
+assert_contains "$LAST_OUT" "gsky exit-node stop gc-exit-delhi" "provision_delhi_std: prints stop-when-idle reminder"
+
+run_cmd "provision_delhi_region_spot_authkey" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-delhi-secret" GSKY_SSH_RETRY_DELAY=0 "$PROVISION" --region=asia-south2 --spot
+assert_eq "$LAST_RC" "0" "provision_delhi_region_spot_authkey: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-delhi" "provision_delhi_region_spot_authkey: asia-south2 alias maps to gc-exit-delhi"
+assert_contains "$LAST_LOG" "--zone=asia-south2-a" "provision_delhi_region_spot_authkey: uses asia-south2-a"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "provision_delhi_region_spot_authkey: uses SPOT"
+assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "provision_delhi_region_spot_authkey: sets STOP on preemption"
+assert_contains "$LAST_LOG" "compute ssh gc-exit-delhi --project=demo-infra --zone=asia-south2-a --tunnel-through-iap" "provision_delhi_region_spot_authkey: enrolls via IAP SSH"
+assert_not_contains "$LAST_LOG" "tskey-auth-delhi-secret" "provision_delhi_region_spot_authkey: TS_AUTHKEY never leaks into gcloud argv"
+assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-delhi-secret" "provision_delhi_region_spot_authkey: TS_AUTHKEY streamed over stdin"
+
+# --- Provisioning: invalid profile & idempotent re-run ---
+run_cmd "provision_bad_profile" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PROVISION" tokyo
+assert_eq "$LAST_RC" "1" "provision_bad_profile: exits 1"
+assert_contains "$LAST_ERR" "Unknown exit-node profile: tokyo" "provision_bad_profile: prints clear error"
+
+run_cmd "provision_existing" "provision_existing" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US"
 assert_eq "$LAST_RC" "0" "provision_existing: exit code 0"
 assert_not_contains "$LAST_LOG" "services enable" "provision_existing: skips enabling Compute API"
 assert_not_contains "$LAST_LOG" "firewall-rules create" "provision_existing: skips existing firewall rules"
 assert_not_contains "$LAST_LOG" "instances create" "provision_existing: skips existing VM"
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_existing: still prints manual enrollment command"
 
-# --- Provisioning: optional TS_AUTHKEY automated enrollment ---
-run_cmd "provision_authkey" "provision_authkey" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION"
+# --- Provisioning: optional TS_AUTHKEY retry behavior ---
+run_cmd "provision_authkey" "provision_authkey" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION_US"
 assert_eq "$LAST_RC" "0" "provision_authkey: exit code 0 after retry"
 assert_contains "$LAST_LOG" "compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap" "provision_authkey: enrolls via IAP SSH"
 assert_not_contains "$LAST_LOG" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY never leaks into gcloud argv"
@@ -305,19 +425,25 @@ assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "2" "provision_authkey: retrie
 
 # --- Provisioning: missing config/project fails cleanly ---
 missing_rc=0
-missing_err="$(env -u GSKY_INFRA_PROJECT GSKY_CONFIG_DIR="$TMP_ROOT/nonexistent" "$PROVISION" 2>&1 >/dev/null)" || missing_rc=$?
+missing_err="$(env -u GSKY_INFRA_PROJECT GSKY_CONFIG_DIR="$TMP_ROOT/nonexistent" "$PROVISION_US" 2>&1 >/dev/null)" || missing_rc=$?
 assert_eq "$missing_rc" "1" "provision_missing_config: exits 1"
 assert_contains "$missing_err" "GSKY_INFRA_PROJECT is not set" "provision_missing_config: prints clear error"
 
-# --- gsky exit-node list ---
-run_cmd "exit_list_mixed" "exit_list_mixed" "$GSKY" exit-node list
-assert_eq "$LAST_RC" "0" "exit_list_mixed: exit code 0"
-assert_contains "$LAST_LOG" "compute instances list --project=demo-infra --filter=labels.service=tailscale" "exit_list_mixed: filters by service=tailscale"
-assert_contains "$LAST_OUT" "NAME" "exit_list_mixed: prints table header"
-assert_contains "$LAST_OUT" "gc-exit-us-west1" "exit_list_mixed: shows running node"
-assert_contains "$LAST_OUT" "34.1.2.3" "exit_list_mixed: shows external IP"
-assert_contains "$LAST_OUT" "gc-exit-backup" "exit_list_mixed: shows stopped node"
-assert_contains "$LAST_OUT" "TERMINATED" "exit_list_mixed: shows stopped status"
+# --- gsky exit-node list across us-west1-b, asia-south1-b, and asia-south2-a ---
+run_cmd "exit_list_multiregion" "exit_list_multiregion" "$GSKY" exit-node list
+assert_eq "$LAST_RC" "0" "exit_list_multiregion: exit code 0"
+assert_contains "$LAST_LOG" "compute instances list --project=demo-infra --filter=labels.service=tailscale --sort-by=name" "exit_list_multiregion: filters by service=tailscale and sorts by name"
+assert_contains "$LAST_OUT" "MODEL" "exit_list_multiregion: prints MODEL column"
+assert_contains "$LAST_OUT" "gc-exit-us-west1" "exit_list_multiregion: shows US node"
+assert_contains "$LAST_OUT" "us-west1-b" "exit_list_multiregion: shows us-west1-b"
+assert_contains "$LAST_OUT" "gc-exit-mumbai" "exit_list_multiregion: shows Mumbai node"
+assert_contains "$LAST_OUT" "asia-south1-b" "exit_list_multiregion: shows asia-south1-b"
+assert_contains "$LAST_OUT" "SPOT" "exit_list_multiregion: shows SPOT model"
+assert_contains "$LAST_OUT" "34.93.10.20" "exit_list_multiregion: shows Mumbai external IP"
+assert_contains "$LAST_OUT" "gc-exit-delhi" "exit_list_multiregion: shows Delhi node"
+assert_contains "$LAST_OUT" "asia-south2-a" "exit_list_multiregion: shows asia-south2-a"
+assert_contains "$LAST_OUT" "STANDARD" "exit_list_multiregion: defaults empty model to STANDARD"
+assert_contains "$LAST_OUT" "TERMINATED" "exit_list_multiregion: shows stopped status"
 
 run_cmd "exit_list_empty" "exit_list_empty" "$GSKY" exit-node list
 assert_eq "$LAST_RC" "0" "exit_list_empty: exit code 0"
@@ -329,7 +455,19 @@ assert_eq "$LAST_RC" "0" "exit_compute_disabled: exit code 0"
 assert_eq "$LAST_ERR" "" "exit_compute_disabled: empty stderr"
 assert_contains "$LAST_OUT" "compute.googleapis.com is not enabled in demo-infra" "exit_compute_disabled: clean message"
 
-# --- gsky exit-node start / stop ---
+# --- gsky exit-node start / stop across us-west1-b, asia-south1-b, asia-south2-a ---
+run_cmd "exit_start_mumbai" "exit_multiregion_power" "$GSKY" exit-node start gc-exit-mumbai
+assert_eq "$LAST_RC" "0" "exit_start_mumbai: exit code 0 (exact match ignores gc-exit-mumbai-2)"
+assert_contains "$LAST_LOG" "compute instances start gc-exit-mumbai --project=demo-infra --zone=asia-south1-b --quiet" "exit_start_mumbai: resolves asia-south1-b and starts VM"
+
+run_cmd "exit_stop_delhi" "exit_multiregion_power" "$GSKY" exit-node stop gc-exit-delhi
+assert_eq "$LAST_RC" "0" "exit_stop_delhi: exit code 0"
+assert_contains "$LAST_LOG" "compute instances stop gc-exit-delhi --project=demo-infra --zone=asia-south2-a --quiet" "exit_stop_delhi: resolves asia-south2-a and stops VM"
+
+run_cmd "exit_stop_us" "exit_multiregion_power" "$GSKY" exit-node stop gc-exit-us-west1
+assert_eq "$LAST_RC" "0" "exit_stop_us: exit code 0"
+assert_contains "$LAST_LOG" "compute instances stop gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_stop_us: resolves us-west1-b and stops VM"
+
 run_cmd "exit_start_stopped" "exit_stopped" "$GSKY" exit-node start gc-exit-us-west1
 assert_eq "$LAST_RC" "0" "exit_start_stopped: exit code 0"
 assert_contains "$LAST_LOG" "compute instances start gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_start_stopped: auto-resolves zone and starts VM"
@@ -338,10 +476,6 @@ run_cmd "exit_start_already_running" "exit_running" "$GSKY" exit-node start gc-e
 assert_eq "$LAST_RC" "0" "exit_start_already_running: exit code 0"
 assert_not_contains "$LAST_LOG" "compute instances start" "exit_start_already_running: idempotent no-op"
 assert_contains "$LAST_OUT" "already RUNNING" "exit_start_already_running: reports already RUNNING"
-
-run_cmd "exit_stop_running" "exit_running" "$GSKY" exit-node stop gc-exit-us-west1
-assert_eq "$LAST_RC" "0" "exit_stop_running: exit code 0"
-assert_contains "$LAST_LOG" "compute instances stop gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_stop_running: auto-resolves zone and stops VM"
 
 run_cmd "exit_stop_already_stopped" "exit_stopped" "$GSKY" exit-node stop gc-exit-us-west1
 assert_eq "$LAST_RC" "0" "exit_stop_already_stopped: exit code 0"
