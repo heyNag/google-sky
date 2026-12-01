@@ -1,0 +1,741 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CONFIG_DIR="${GSKY_CONFIG_DIR:-$HOME/.config/gsky}"
+CONFIG_FILE="$CONFIG_DIR/config.env"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+GSKY_TMPDIR=""
+
+cleanup() {
+  if [[ -n "${GSKY_TMPDIR:-}" && -d "$GSKY_TMPDIR" ]]; then
+    rm -rf "$GSKY_TMPDIR"
+  fi
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+usage() {
+  cat <<'EOF'
+gsky — Account-agnostic personal Google Cloud control plane CLI
+
+Usage:
+  gsky init                     Configure billing account, budget ID, and projects locally
+  gsky status                   Show active gcloud config, budget, linked projects, and idle-resource audit
+  gsky budget [AMOUNT]          Show current budget or update it (e.g. gsky budget 900)
+  gsky relink                   Relink all configured projects to your billing account
+  gsky deploy-killswitch        Deploy platform/stop-billing to your infra project
+  gsky exit-node list           List Tailscale exit-node VMs in your infra project
+  gsky exit-node start <name>   Start a stopped Tailscale exit-node VM
+  gsky exit-node stop <name>    Stop a running Tailscale exit-node VM
+EOF
+}
+
+trim() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+is_api_disabled_error() {
+  local err_file="$1"
+  [[ -s "$err_file" ]] && grep -Eq 'SERVICE_DISABLED|has not been used in project|API \[[^]]+\] not enabled' "$err_file"
+}
+
+extract_error_summary() {
+  local err_file="$1"
+  local line
+  line="$(grep -m 1 '^ERROR:' "$err_file" 2>/dev/null || head -n 1 "$err_file" 2>/dev/null || true)"
+  line="$(trim "$line")"
+  printf '%s' "${line:-command failed}"
+}
+
+print_tsv_table() {
+  local header="$1"
+  local data_file="$2"
+  {
+    printf '%s\n' "$header"
+    cat "$data_file"
+  } | awk -F'\t' '
+    {
+      rows[NR] = $0
+      for (i = 1; i <= NF; i++) {
+        if (length($i) > width[i]) width[i] = length($i)
+      }
+    }
+    END {
+      for (r = 1; r <= NR; r++) {
+        n = split(rows[r], cols, "\t")
+        for (i = 1; i <= n; i++) {
+          if (i < n) {
+            printf "%-*s  ", width[i], cols[i]
+          } else {
+            printf "%s\n", cols[i]
+          }
+        }
+      }
+    }
+  '
+}
+
+print_audit_section() {
+  local title="$1"
+  local header="$2"
+  local data_file="$3"
+  local skipped_count="$4"
+  local total_projects="$5"
+  local api_name="$6"
+  local project_word="projects"
+  [[ "$total_projects" -eq 1 ]] && project_word="project"
+
+  echo ""
+  echo "-- $title --"
+  if [[ -s "$data_file" ]]; then
+    print_tsv_table "$header" "$data_file"
+  elif [[ "$skipped_count" -gt 0 ]]; then
+    echo "None (${api_name} disabled on ${skipped_count}/${total_projects} ${project_word})"
+  else
+    echo "None"
+  fi
+}
+
+audit_project_vms() {
+  local project="$1"
+  local proj_dir="$2"
+  local raw="$proj_dir/vms.raw"
+  local err="$proj_dir/vms.err"
+  local tab=$'\t'
+
+  if gcloud compute instances list \
+    --project="$project" \
+    --filter="status=(RUNNING,PROVISIONING,STAGING)" \
+    --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),status,networkInterfaces[].accessConfigs[0].natIP.notnull().list())" \
+    --quiet >"$raw" 2>"$err"; then
+    if [[ -s "$raw" ]]; then
+      awk -F'\t' -v proj="$project" 'NF > 0 && $1 != "" {
+        zone = ($2 != "" ? $2 : "-")
+        mtype = ($3 != "" ? $3 : "-")
+        status = ($4 != "" ? $4 : "-")
+        ip = ($5 != "" ? $5 : "-")
+        printf "%s\t%s\t%s\t%s\t%s\t%s\n", proj, $1, zone, mtype, status, ip
+      }' "$raw" > "$proj_dir/vms.tsv"
+    fi
+  elif is_api_disabled_error "$err"; then
+    : > "$proj_dir/skip_compute"
+  else
+    printf '%s (compute instances): %s\n' "$project" "$(extract_error_summary "$err")" >> "$proj_dir/warnings_vms.txt"
+  fi
+}
+
+audit_project_ips() {
+  local project="$1"
+  local proj_dir="$2"
+  local raw="$proj_dir/ips.raw"
+  local err="$proj_dir/ips.err"
+  local tab=$'\t'
+
+  if gcloud compute addresses list \
+    --project="$project" \
+    --filter="addressType=EXTERNAL" \
+    --format="value[separator=\"${tab}\"](name,address_range(),region.basename(),status,users[0].basename())" \
+    --quiet >"$raw" 2>"$err"; then
+    if [[ -s "$raw" ]]; then
+      awk -F'\t' -v proj="$project" 'NF > 0 && $1 != "" {
+        addr = ($2 != "" ? $2 : "-")
+        region = ($3 != "" ? $3 : "global")
+        status = ($4 != "" ? $4 : "-")
+        user = ($5 != "" ? $5 : "-")
+        printf "%s\t%s\t%s\t%s\t%s\t%s\n", proj, $1, addr, region, status, user
+      }' "$raw" > "$proj_dir/ips.tsv"
+    fi
+  elif is_api_disabled_error "$err"; then
+    : > "$proj_dir/skip_compute"
+  else
+    printf '%s (compute addresses): %s\n' "$project" "$(extract_error_summary "$err")" >> "$proj_dir/warnings_ips.txt"
+  fi
+}
+
+audit_project_run() {
+  local project="$1"
+  local proj_dir="$2"
+  local raw="$proj_dir/run.raw"
+  local err="$proj_dir/run.err"
+  local tab=$'\t'
+
+  if CLOUDSDK_RUN_REGION="" gcloud run services list \
+    --project="$project" \
+    --format="value[separator=\"${tab}\"](metadata.name,metadata.labels['cloud.googleapis.com/location'],spec.template.metadata.annotations['autoscaling.knative.dev/minScale'],metadata.annotations['run.googleapis.com/minScale'],metadata.annotations['run.googleapis.com/scalingMode'],metadata.annotations['run.googleapis.com/manualInstanceCount'])" \
+    --quiet >"$raw" 2>"$err"; then
+    if [[ -s "$raw" ]]; then
+      awk -F'\t' -v proj="$project" 'NF > 0 && $1 != "" {
+        region = ($2 != "" ? $2 : "-")
+        rev_min = ($3 != "" ? $3 + 0 : 0)
+        svc_min = ($4 != "" ? $4 + 0 : 0)
+        scaling = tolower($5)
+
+        if (scaling == "manual") {
+          min_inst = ($6 != "" ? $6 + 0 : 0)
+          mode = "manual"
+        } else {
+          min_inst = (svc_min > rev_min ? svc_min : rev_min)
+          mode = "auto"
+        }
+
+        if (min_inst > 0) {
+          printf "%s\t%s\t%s\t%d\t%s\n", proj, $1, region, min_inst, mode
+        }
+      }' "$raw" > "$proj_dir/run.tsv"
+    fi
+  elif is_api_disabled_error "$err"; then
+    : > "$proj_dir/skip_run"
+  else
+    printf '%s (run services): %s\n' "$project" "$(extract_error_summary "$err")" >> "$proj_dir/warnings_run.txt"
+  fi
+}
+
+audit_project_buckets() {
+  local project="$1"
+  local proj_dir="$2"
+  local raw="$proj_dir/buckets.raw"
+  local err="$proj_dir/buckets.err"
+  local tab=$'\t'
+
+  if gcloud storage buckets list \
+    --project="$project" \
+    --format="value[separator=\"${tab}\"](name,location,location_type,default_storage_class)" \
+    --quiet >"$raw" 2>"$err"; then
+    if [[ -s "$raw" ]]; then
+      awk -F'\t' -v proj="$project" 'NF > 0 && $1 != "" {
+        loc = ($2 != "" ? $2 : "-")
+        ltype = ($3 != "" ? $3 : "-")
+        sclass = ($4 != "" ? $4 : "-")
+        printf "%s\t%s\t%s\t%s\t%s\n", proj, $1, loc, ltype, sclass
+      }' "$raw" > "$proj_dir/buckets.tsv"
+    fi
+  elif is_api_disabled_error "$err"; then
+    : > "$proj_dir/skip_storage"
+  else
+    printf '%s (storage buckets): %s\n' "$project" "$(extract_error_summary "$err")" >> "$proj_dir/warnings_buckets.txt"
+  fi
+}
+
+audit_project() {
+  local project="$1"
+  local proj_dir="$2"
+  local apis_file="$proj_dir/apis.txt"
+  local apis_err="$proj_dir/apis.err"
+  local check_compute=0
+  local check_run=0
+  local check_storage=0
+
+  if gcloud services list --enabled \
+    --project="$project" \
+    --format="value(config.name)" \
+    --quiet >"$apis_file" 2>"$apis_err"; then
+    if grep -qx 'compute.googleapis.com' "$apis_file"; then
+      check_compute=1
+    else
+      : > "$proj_dir/skip_compute"
+    fi
+    if grep -qx 'run.googleapis.com' "$apis_file"; then
+      check_run=1
+    else
+      : > "$proj_dir/skip_run"
+    fi
+    if grep -Eqx 'storage\.googleapis\.com|storage-api\.googleapis\.com' "$apis_file"; then
+      check_storage=1
+    else
+      : > "$proj_dir/skip_storage"
+    fi
+  elif is_api_disabled_error "$apis_err"; then
+    # serviceusage.googleapis.com is disabled; probe resource APIs directly.
+    check_compute=1
+    check_run=1
+    check_storage=1
+  else
+    printf '%s (services): %s\n' "$project" "$(extract_error_summary "$apis_err")" >> "$proj_dir/warnings.txt"
+    return 0
+  fi
+
+  local sub_pids=()
+  if [[ "$check_compute" -eq 1 ]]; then
+    audit_project_vms "$project" "$proj_dir" &
+    sub_pids+=("$!")
+    audit_project_ips "$project" "$proj_dir" &
+    sub_pids+=("$!")
+  fi
+  if [[ "$check_run" -eq 1 ]]; then
+    audit_project_run "$project" "$proj_dir" &
+    sub_pids+=("$!")
+  fi
+  if [[ "$check_storage" -eq 1 ]]; then
+    audit_project_buckets "$project" "$proj_dir" &
+    sub_pids+=("$!")
+  fi
+
+  local spid
+  for spid in "${sub_pids[@]+"${sub_pids[@]}"}"; do
+    wait "$spid" || true
+  done
+}
+
+load_config() {
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "gsky is not initialized. Run: gsky init" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  source "$CONFIG_FILE"
+}
+
+cmd_init() {
+  mkdir -p "$CONFIG_DIR"
+  chmod 700 "$CONFIG_DIR"
+
+  echo "Detected open billing accounts:"
+  gcloud billing accounts list --filter="open=true" --format="table(name.basename(),displayName,currencyCode)" || true
+  echo ""
+  read -r -p "Billing Account ID (e.g. 012345-6789AB-CDEF01): " billing_id
+  read -r -p "Currency code [INR]: " currency
+  currency="${currency:-INR}"
+
+  echo ""
+  echo "Detected budgets on $billing_id:"
+  gcloud billing budgets list --billing-account="$billing_id" --format="table(name.basename(),displayName,amount.specifiedAmount.units)" || true
+  echo ""
+  read -r -p "Budget ID: " budget_id
+  read -r -p "Core/Infra Project ID (hosts stop-billing): " infra_project
+  read -r -p "All managed Project IDs (comma-separated): " projects
+  read -r -p "Region for stop-billing [asia-south1]: " region
+  region="${region:-asia-south1}"
+
+  cat > "$CONFIG_FILE" <<EOF
+GSKY_BILLING_ACCOUNT="$billing_id"
+GSKY_CURRENCY="$currency"
+GSKY_BUDGET_ID="$budget_id"
+GSKY_INFRA_PROJECT="$infra_project"
+GSKY_PROJECTS="$projects"
+GSKY_REGION="$region"
+GSKY_INFRA_CUTOFF_MULTIPLIER="1.2"
+EOF
+  chmod 600 "$CONFIG_FILE"
+  echo "Saved config to $CONFIG_FILE (mode 600)."
+}
+
+cmd_status() {
+  load_config
+  echo "=== Active gcloud config ==="
+  gcloud config list --format="text(core.account,core.project)"
+  echo ""
+  echo "=== Monthly Budget ==="
+  gcloud billing budgets describe "$GSKY_BUDGET_ID" \
+    --billing-account="$GSKY_BILLING_ACCOUNT" \
+    --format="table(displayName,amount.specifiedAmount.units,amount.specifiedAmount.currencyCode)"
+
+  GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-status.XXXXXX")"
+  local linked_out="$GSKY_TMPDIR/linked.out"
+  local linked_err="$GSKY_TMPDIR/linked.err"
+
+  gcloud billing projects list --billing-account="$GSKY_BILLING_ACCOUNT" \
+    >"$linked_out" 2>"$linked_err" &
+  local linked_pid=$!
+
+  local projects=()
+  local raw_projects=()
+  if [[ -n "${GSKY_PROJECTS:-}" ]]; then
+    IFS=',' read -r -a raw_projects <<< "$GSKY_PROJECTS"
+  fi
+  local seen=","
+  local p
+  for p in "${raw_projects[@]+"${raw_projects[@]}"}"; do
+    p="$(trim "$p")"
+    [[ -z "$p" ]] && continue
+    if [[ "$seen" != *",$p,"* ]]; then
+      projects+=("$p")
+      seen="${seen}${p},"
+    fi
+  done
+
+  local audit_pids=()
+  local idx=0
+  for p in "${projects[@]+"${projects[@]}"}"; do
+    mkdir -p "$GSKY_TMPDIR/p_$idx"
+    audit_project "$p" "$GSKY_TMPDIR/p_$idx" &
+    audit_pids+=("$!")
+    idx=$((idx + 1))
+  done
+
+  local linked_rc=0
+  wait "$linked_pid" || linked_rc=$?
+  echo ""
+  echo "=== Linked Projects ==="
+  if [[ "$linked_rc" -ne 0 ]]; then
+    local pid
+    for pid in "${audit_pids[@]+"${audit_pids[@]}"}"; do
+      kill "$pid" 2>/dev/null || true
+    done
+    for pid in "${audit_pids[@]+"${audit_pids[@]}"}"; do
+      wait "$pid" 2>/dev/null || true
+    done
+    cat "$linked_err" >&2
+    return "$linked_rc"
+  fi
+  cat "$linked_out"
+
+  local pid
+  for pid in "${audit_pids[@]+"${audit_pids[@]}"}"; do
+    wait "$pid" || true
+  done
+
+  local total="${#projects[@]}"
+  echo ""
+  if [[ "$total" -eq 0 ]]; then
+    echo "=== Idle-Resource Audit ==="
+    echo "No projects configured in GSKY_PROJECTS."
+    return 0
+  fi
+
+  local project_word="projects"
+  [[ "$total" -eq 1 ]] && project_word="project"
+  echo "=== Idle-Resource Audit ($total $project_word) ==="
+
+  local all_vms="$GSKY_TMPDIR/all_vms.tsv"
+  local all_run="$GSKY_TMPDIR/all_run.tsv"
+  local all_ips="$GSKY_TMPDIR/all_ips.tsv"
+  local all_buckets="$GSKY_TMPDIR/all_buckets.tsv"
+  local all_warnings="$GSKY_TMPDIR/all_warnings.txt"
+  : > "$all_vms"
+  : > "$all_run"
+  : > "$all_ips"
+  : > "$all_buckets"
+  : > "$all_warnings"
+
+  local skip_compute=0
+  local skip_run=0
+  local skip_storage=0
+
+  local i proj_dir wf
+  for ((i = 0; i < total; i++)); do
+    proj_dir="$GSKY_TMPDIR/p_$i"
+    [[ -s "$proj_dir/vms.tsv" ]] && cat "$proj_dir/vms.tsv" >> "$all_vms"
+    [[ -s "$proj_dir/run.tsv" ]] && cat "$proj_dir/run.tsv" >> "$all_run"
+    [[ -s "$proj_dir/ips.tsv" ]] && cat "$proj_dir/ips.tsv" >> "$all_ips"
+    [[ -s "$proj_dir/buckets.tsv" ]] && cat "$proj_dir/buckets.tsv" >> "$all_buckets"
+    [[ -f "$proj_dir/skip_compute" ]] && skip_compute=$((skip_compute + 1))
+    [[ -f "$proj_dir/skip_run" ]] && skip_run=$((skip_run + 1))
+    [[ -f "$proj_dir/skip_storage" ]] && skip_storage=$((skip_storage + 1))
+    for wf in "$proj_dir/warnings.txt" "$proj_dir/warnings_vms.txt" "$proj_dir/warnings_run.txt" "$proj_dir/warnings_ips.txt" "$proj_dir/warnings_buckets.txt"; do
+      [[ -s "$wf" ]] && cat "$wf" >> "$all_warnings"
+    done
+  done
+
+  local tab=$'\t'
+  print_audit_section \
+    "Running Compute Engine VMs" \
+    "PROJECT${tab}NAME${tab}ZONE${tab}MACHINE_TYPE${tab}STATUS${tab}EXTERNAL_IP" \
+    "$all_vms" "$skip_compute" "$total" "compute.googleapis.com"
+
+  print_audit_section \
+    "Cloud Run Services (min-instances > 0)" \
+    "PROJECT${tab}SERVICE${tab}REGION${tab}MIN_INSTANCES${tab}SCALING" \
+    "$all_run" "$skip_run" "$total" "run.googleapis.com"
+
+  print_audit_section \
+    "Static External IPs" \
+    "PROJECT${tab}NAME${tab}ADDRESS${tab}REGION${tab}STATUS${tab}ATTACHED_TO" \
+    "$all_ips" "$skip_compute" "$total" "compute.googleapis.com"
+
+  print_audit_section \
+    "Cloud Storage Buckets" \
+    "PROJECT${tab}BUCKET${tab}LOCATION${tab}TYPE${tab}STORAGE_CLASS" \
+    "$all_buckets" "$skip_storage" "$total" "storage.googleapis.com"
+
+  if [[ -s "$all_warnings" ]]; then
+    echo ""
+    echo "-- Audit Warnings --"
+    cat "$all_warnings"
+  fi
+}
+
+cmd_budget() {
+  load_config
+  if [[ $# -eq 0 ]]; then
+    gcloud billing budgets describe "$GSKY_BUDGET_ID" \
+      --billing-account="$GSKY_BILLING_ACCOUNT" \
+      --format="table(displayName,amount.specifiedAmount.units,amount.specifiedAmount.currencyCode)"
+    return
+  fi
+  local amount="$1"
+  gcloud billing budgets update "$GSKY_BUDGET_ID" \
+    --billing-account="$GSKY_BILLING_ACCOUNT" \
+    --budget-amount="${amount}${GSKY_CURRENCY}" \
+    --quiet
+}
+
+cmd_relink() {
+  load_config
+  IFS=',' read -r -a proj_list <<< "$GSKY_PROJECTS"
+  for p in "${proj_list[@]}"; do
+    p="$(echo "$p" | xargs)"
+    [[ -z "$p" ]] && continue
+    echo "Relinking $p -> $GSKY_BILLING_ACCOUNT..."
+    gcloud billing projects link "$p" --billing-account="$GSKY_BILLING_ACCOUNT" --quiet
+  done
+}
+
+cmd_deploy_killswitch() {
+  load_config
+  local sa="billing-killer@${GSKY_INFRA_PROJECT}.iam.gserviceaccount.com"
+  gcloud functions deploy stop-billing \
+    --gen2 \
+    --project="$GSKY_INFRA_PROJECT" \
+    --region="${GSKY_REGION:-asia-south1}" \
+    --runtime=python312 \
+    --source="$REPO_ROOT/platform/stop-billing" \
+    --entry-point=stop_billing \
+    --trigger-topic=billing-alerts \
+    --service-account="$sa" \
+    --trigger-service-account="$sa" \
+    --set-env-vars="BILLING_ACCOUNT=billingAccounts/${GSKY_BILLING_ACCOUNT},INFRA_PROJECT=${GSKY_INFRA_PROJECT},INFRA_CUTOFF_MULTIPLIER=${GSKY_INFRA_CUTOFF_MULTIPLIER:-1.2}" \
+    --min-instances=0 \
+    --max-instances=1 \
+    --memory=256Mi \
+    --quiet
+}
+
+exit_node_usage() {
+  cat <<'EOF'
+Usage:
+  gsky exit-node list                     List Tailscale exit-node VMs in GSKY_INFRA_PROJECT
+  gsky exit-node start <name> [--zone=Z]  Start a stopped Tailscale exit-node VM
+  gsky exit-node stop <name> [--zone=Z]   Stop a running Tailscale exit-node VM
+EOF
+}
+
+require_infra_project() {
+  load_config
+  if [[ -z "${GSKY_INFRA_PROJECT:-}" ]]; then
+    echo "GSKY_INFRA_PROJECT is not set. Run: gsky init" >&2
+    exit 1
+  fi
+}
+
+cmd_exit_node_list() {
+  require_infra_project
+  GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-node.XXXXXX")"
+  local raw="$GSKY_TMPDIR/exit_nodes.raw"
+  local tsv="$GSKY_TMPDIR/exit_nodes.tsv"
+  local err="$GSKY_TMPDIR/exit_nodes.err"
+  local tab=$'\t'
+
+  if ! gcloud compute instances list \
+    --project="$GSKY_INFRA_PROJECT" \
+    --filter="labels.service=tailscale" \
+    --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),status,networkInterfaces[].accessConfigs[0].natIP.notnull().list())" \
+    --quiet >"$raw" 2>"$err"; then
+    if is_api_disabled_error "$err"; then
+      echo "No exit nodes found (compute.googleapis.com is not enabled in $GSKY_INFRA_PROJECT)."
+      return 0
+    fi
+    cat "$err" >&2
+    return 1
+  fi
+
+  if [[ ! -s "$raw" ]]; then
+    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
+    return 0
+  fi
+
+  awk -F'\t' 'NF > 0 && $1 != "" {
+    zone = ($2 != "" ? $2 : "-")
+    mtype = ($3 != "" ? $3 : "-")
+    status = ($4 != "" ? $4 : "-")
+    ip = ($5 != "" ? $5 : "-")
+    printf "%s\t%s\t%s\t%s\t%s\n", $1, zone, mtype, status, ip
+  }' "$raw" > "$tsv"
+
+  if [[ ! -s "$tsv" ]]; then
+    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
+    return 0
+  fi
+
+  print_tsv_table "NAME${tab}ZONE${tab}MACHINE_TYPE${tab}STATUS${tab}EXTERNAL_IP" "$tsv"
+}
+
+cmd_exit_node_power() {
+  local action="$1"
+  shift
+  local name=""
+  local explicit_zone=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --zone=*)
+        explicit_zone="${1#--zone=}"
+        ;;
+      --zone)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --zone" >&2
+          exit_node_usage >&2
+          exit 1
+        fi
+        explicit_zone="$2"
+        shift
+        ;;
+      -h|--help)
+        exit_node_usage
+        return 0
+        ;;
+      -*)
+        echo "Unknown option: $1" >&2
+        exit_node_usage >&2
+        exit 1
+        ;;
+      *)
+        if [[ -z "$name" ]]; then
+          name="$1"
+        else
+          echo "Unexpected argument: $1" >&2
+          exit_node_usage >&2
+          exit 1
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  if [[ -z "$name" ]]; then
+    echo "Missing exit-node instance name." >&2
+    exit_node_usage >&2
+    exit 1
+  fi
+
+  if [[ ! "$name" =~ ^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+    echo "Invalid Compute Engine instance name: $name" >&2
+    exit 1
+  fi
+
+  if [[ -n "$explicit_zone" && ! "$explicit_zone" =~ ^[a-z]+-[a-z0-9-]+-[a-z]$ ]]; then
+    echo "Invalid Compute Engine zone: $explicit_zone" >&2
+    exit 1
+  fi
+
+  require_infra_project
+  GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-node.XXXXXX")"
+  local raw="$GSKY_TMPDIR/match.raw"
+  local err="$GSKY_TMPDIR/match.err"
+  local tab=$'\t'
+  local filter="name=${name} AND labels.service=tailscale"
+
+  local gcloud_args=(
+    compute instances list
+    "--project=$GSKY_INFRA_PROJECT"
+    "--filter=$filter"
+    "--format=value[separator=\"${tab}\"](zone.basename(),status)"
+    --quiet
+  )
+  if [[ -n "$explicit_zone" ]]; then
+    gcloud_args+=("--zones=$explicit_zone")
+  fi
+
+  if ! gcloud "${gcloud_args[@]}" >"$raw" 2>"$err"; then
+    if is_api_disabled_error "$err"; then
+      echo "Compute Engine API (compute.googleapis.com) is not enabled in $GSKY_INFRA_PROJECT." >&2
+      return 1
+    fi
+    cat "$err" >&2
+    return 1
+  fi
+
+  local match_count
+  match_count="$(awk 'NF > 0 { c++ } END { print c + 0 }' "$raw")"
+  if [[ "$match_count" -eq 0 ]]; then
+    if [[ -n "$explicit_zone" ]]; then
+      echo "Exit node '$name' not found in $GSKY_INFRA_PROJECT ($explicit_zone) with label service=tailscale." >&2
+    else
+      echo "Exit node '$name' not found in $GSKY_INFRA_PROJECT (expected label service=tailscale)." >&2
+    fi
+    return 1
+  fi
+
+  if [[ "$match_count" -gt 1 ]]; then
+    echo "Multiple exit nodes named '$name' found in $GSKY_INFRA_PROJECT; re-run with --zone=<zone>:" >&2
+    awk -F'\t' 'NF > 0 { printf "  %s (%s)\n", $1, $2 }' "$raw" >&2
+    return 1
+  fi
+
+  local zone status
+  zone="$(awk -F'\t' 'NF > 0 { print $1; exit }' "$raw")"
+  status="$(awk -F'\t' 'NF > 0 { print $2; exit }' "$raw")"
+
+  if [[ "$action" == "start" && "$status" == "RUNNING" ]]; then
+    echo "Exit node '$name' ($zone) is already RUNNING."
+    return 0
+  fi
+  if [[ "$action" == "stop" && "$status" == "TERMINATED" ]]; then
+    echo "Exit node '$name' ($zone) is already stopped ($status)."
+    return 0
+  fi
+
+  if [[ "$action" == "start" ]]; then
+    echo "Starting exit node '$name' in $GSKY_INFRA_PROJECT ($zone)..."
+    gcloud compute instances start "$name" \
+      --project="$GSKY_INFRA_PROJECT" \
+      --zone="$zone" \
+      --quiet
+  else
+    echo "Stopping exit node '$name' in $GSKY_INFRA_PROJECT ($zone)..."
+    gcloud compute instances stop "$name" \
+      --project="$GSKY_INFRA_PROJECT" \
+      --zone="$zone" \
+      --quiet
+  fi
+}
+
+cmd_exit_node() {
+  case "${1:-}" in
+    list)
+      shift
+      if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+        exit_node_usage
+        return 0
+      fi
+      if [[ $# -gt 0 ]]; then
+        echo "Unexpected argument: $1" >&2
+        exit_node_usage >&2
+        exit 1
+      fi
+      cmd_exit_node_list
+      ;;
+    start)
+      shift
+      cmd_exit_node_power start "$@"
+      ;;
+    stop)
+      shift
+      cmd_exit_node_power stop "$@"
+      ;;
+    -h|--help|"")
+      exit_node_usage
+      ;;
+    *)
+      echo "Unknown exit-node subcommand: $1" >&2
+      exit_node_usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+case "${1:-}" in
+  init) shift; cmd_init "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  budget) shift; cmd_budget "$@" ;;
+  relink) shift; cmd_relink "$@" ;;
+  deploy-killswitch) shift; cmd_deploy_killswitch "$@" ;;
+  exit-node) shift; cmd_exit_node "$@" ;;
+  -h|--help|"") usage ;;
+  *) echo "Unknown command: $1" >&2; usage; exit 1 ;;
+esac
