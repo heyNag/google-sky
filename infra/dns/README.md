@@ -19,7 +19,7 @@ The script is idempotent:
 
 ## Managing DNS Records
 
-Keep real zone exports outside Git (or in a private store); see [`records.example.zone`](records.example.zone) for a BIND template:
+Keep real zone exports outside Git (`*.zone` is gitignored except `*.example.zone`); see [`records.example.zone`](records.example.zone) for a BIND template:
 
 ```bash
 # Export existing records

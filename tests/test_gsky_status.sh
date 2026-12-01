@@ -105,6 +105,9 @@ case "$cmd" in
     echo "demo-infra  000000-111111-222222  True"
     exit 0
     ;;
+  "billing projects link")
+    exit 0
+    ;;
 esac
 
 case "$scenario" in
@@ -309,6 +312,28 @@ assert_contains "$LAST_OUT" "demo-lab (storage buckets):" "billing_warn: billing
 run_case "empty_projects" "" "clean"
 assert_eq "$LAST_RC" "0" "empty_projects: exit code 0"
 assert_contains "$LAST_OUT" "No projects configured in GSKY_PROJECTS." "empty_projects: helpful message shown"
+
+# Case 6: gsky relink trims whitespace and handles empty GSKY_PROJECTS cleanly
+relink_dir="$TMP_ROOT/relink_trim"
+setup_mock_env "$relink_dir" " demo-infra , demo-ai " "clean"
+relink_log="$relink_dir/gcloud.log"
+: > "$relink_log"
+relink_rc=0
+relink_out="$(PATH="$relink_dir/bin:$PATH" GSKY_CONFIG_DIR="$relink_dir/config" MOCK_SCENARIO="clean" MOCK_LOG="$relink_log" "$GSKY" relink 2>&1)" || relink_rc=$?
+assert_eq "$relink_rc" "0" "relink_trim: exit code 0"
+assert_contains "$(cat "$relink_log")" "billing projects link demo-infra --billing-account=000000-111111-222222 --quiet" "relink_trim: links trimmed demo-infra"
+assert_contains "$(cat "$relink_log")" "billing projects link demo-ai --billing-account=000000-111111-222222 --quiet" "relink_trim: links trimmed demo-ai"
+assert_contains "$relink_out" "Relinking demo-infra" "relink_trim: reports relinking"
+
+relink_empty_dir="$TMP_ROOT/relink_empty"
+setup_mock_env "$relink_empty_dir" "" "clean"
+relink_empty_log="$relink_empty_dir/gcloud.log"
+: > "$relink_empty_log"
+relink_empty_rc=0
+relink_empty_out="$(PATH="$relink_empty_dir/bin:$PATH" GSKY_CONFIG_DIR="$relink_empty_dir/config" MOCK_SCENARIO="clean" MOCK_LOG="$relink_empty_log" "$GSKY" relink 2>&1)" || relink_empty_rc=$?
+assert_eq "$relink_empty_rc" "0" "relink_empty: exit code 0 on empty GSKY_PROJECTS"
+assert_contains "$relink_empty_out" "No projects configured in GSKY_PROJECTS." "relink_empty: prints helpful message"
+assert_eq "$(cat "$relink_empty_log")" "" "relink_empty: makes no gcloud calls"
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then

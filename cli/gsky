@@ -494,13 +494,22 @@ cmd_budget() {
 
 cmd_relink() {
   load_config
-  IFS=',' read -r -a proj_list <<< "$GSKY_PROJECTS"
-  for p in "${proj_list[@]}"; do
-    p="$(echo "$p" | xargs)"
+  local proj_list=()
+  if [[ -n "${GSKY_PROJECTS:-}" ]]; then
+    IFS=',' read -r -a proj_list <<< "$GSKY_PROJECTS"
+  fi
+  local linked=0
+  local p
+  for p in "${proj_list[@]+"${proj_list[@]}"}"; do
+    p="$(trim "$p")"
     [[ -z "$p" ]] && continue
     echo "Relinking $p -> $GSKY_BILLING_ACCOUNT..."
     gcloud billing projects link "$p" --billing-account="$GSKY_BILLING_ACCOUNT" --quiet
+    linked=$((linked + 1))
   done
+  if [[ "$linked" -eq 0 ]]; then
+    echo "No projects configured in GSKY_PROJECTS."
+  fi
 }
 
 cmd_deploy_killswitch() {
@@ -1150,5 +1159,5 @@ case "${1:-}" in
   exit-node) shift; cmd_exit_node "$@" ;;
   lab-bucket) shift; cmd_lab_bucket "$@" ;;
   -h|--help|"") usage ;;
-  *) echo "Unknown command: $1" >&2; usage; exit 1 ;;
+  *) echo "Unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac

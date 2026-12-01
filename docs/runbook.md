@@ -4,14 +4,14 @@ Operational reference for managing your personal Google Cloud setup with `gsky`.
 
 ## Architecture Overview
 
-- **Billing Anchor:** One open Cloud Billing account with **Auto-apply future Google Developer Program credits** enabled so monthly AI Pro ($10/mo) and future Ultra ($40 or $100/mo) credits pool automatically across all projects.
+- **Billing Anchor:** One open Cloud Billing account with **Auto-apply future Google Developer Program credits** enabled so monthly AI Pro ($10/mo) and AI Ultra ($40 or $100/mo) credits pool automatically across all projects.
 - **Projects:**
   - `*-ai` (`gcloud` config `ai`): AI Studio, paid Gemini API keys (restricted to `generativelanguage.googleapis.com`), and API-billed agents.
   - `*-apps` (`gcloud` config `apps`): Firebase Studio workspaces, Firebase Auth/Hosting/Firestore, and scale-to-zero Cloud Run apps.
-  - `*-infra` (`gcloud` config `infra`): Core platform layer (`stop-billing` function, Pub/Sub `billing-alerts`) plus personal infra (regional Tailscale exit nodes, Cloud DNS, coldline backups).
-  - `*-lab` (`gcloud` config `lab` / `default`): Colab dataset/checkpoint buckets and disposable sandbox experiments.
+  - `*-infra` (`gcloud` config `infra`): Core platform layer (`stop-billing` function, Pub/Sub `billing-alerts`) plus personal infra (regional Tailscale exit nodes, Cloud DNS, Coldline/Archive backups).
+  - `*-lab` (`gcloud` config `lab` / `default`): Colab dataset/checkpoint buckets, disposable sandbox experiments, and local workstation ADC quota project (including free dev-tooling APIs such as `developerknowledge.googleapis.com`).
 - **Two-Tier Kill-Switch (`platform/stop-billing`):**
-  - **100% of monthly budget:** Unlinks all workload projects (`*-ai`, `*-apps`, `*-lab`, plus any future project) while keeping `*-infra` online.
+  - **100% of monthly budget:** Unlinks all workload projects (`*-ai`, `*-apps`, `*-lab`, plus any other linked projects) while keeping `*-infra` online.
   - **120% of monthly budget:** Unlinks `*-infra` too if spend continues to climb.
 
 ## Plan-Tier Monthly Budget Caps (INR)
@@ -49,6 +49,11 @@ gsky exit-node create                           # interactive numbered location 
 gsky exit-node start gc-exit-mumbai
 gsky exit-node stop gc-exit-mumbai
 gsky exit-node delete                           # interactive numbered picker (TTY); or pass <name> [--yes]
+
+# Manage US Always Free Colab dataset buckets in *-lab
+gsky lab-bucket create                          # gs://exp-colab-<lab-project> in us-west1 (soft-delete=0)
+gsky lab-bucket list
+gsky lab-bucket clean                           # empty objects, keep bucket (or 'lab-bucket delete')
 ```
 
 ## Tailscale Exit Nodes (Always Free US + On-Demand / Ephemeral Regions)
@@ -99,7 +104,7 @@ TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot
 gsky exit-node delete gc-exit-bangkok
 ```
 
-Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`). Keep on-demand `e2-micro` nodes stopped (`gsky exit-node stop <name>`) when idle, and **always delete non-`e2-micro` nodes** (like `gc-exit-bangkok`, which uses `n4-highcpu-2` + `hyperdisk-balanced`) when finished so neither compute nor Hyperdisk charges accumulate. Verify removal in the Tailscale Admin Console if deleting an already-stopped non-ephemeral node.
+Approve new exit nodes in the [Tailscale Admin Console](https://login.tailscale.com/admin/machines). Keep on-demand `e2-micro` nodes stopped (`gsky exit-node stop <name>`) when idle, and **always delete non-`e2-micro` nodes** (like `gc-exit-bangkok`, which uses `n4-highcpu-2` + `hyperdisk-balanced`) when finished so neither compute nor Hyperdisk charges accumulate. Verify removal in the Tailscale Admin Console if deleting an already-stopped non-ephemeral node.
 
 ## Cloud DNS & Backups (`*-infra`)
 
@@ -143,7 +148,7 @@ gcloud auth application-default set-quota-project <lab-project>
 
 ## Console & Credits Portals
 
-- **Cloud Billing Console:** `https://console.cloud.google.com/billing`
-- **Google Developer Program Benefits (monthly grants & expiry):** `https://me.developers.google.com/benefits`
-- **Google AI Studio:** `https://aistudio.google.com/`
-- **Tailscale Admin Console:** `https://login.tailscale.com/admin/machines`
+- [Cloud Billing Console](https://console.cloud.google.com/billing)
+- [Google Developer Program Benefits](https://me.developers.google.com/benefits) (monthly grants & expiry)
+- [Google AI Studio](https://aistudio.google.com/)
+- [Tailscale Admin Console](https://login.tailscale.com/admin/machines)

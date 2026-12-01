@@ -879,15 +879,15 @@ run_cmd "exit_unknown_subcmd" "exit_running" "$GSKY" exit-node restart
 assert_eq "$LAST_RC" "1" "exit_unknown_subcmd: exits 1"
 assert_contains "$LAST_ERR" "Unknown exit-node subcommand: restart" "exit_unknown_subcmd: prints error"
 
-# --- Non-TTY behavior preserved when no args are passed ---
+# --- Non-TTY behavior when no args are passed ---
 run_cmd_stdin "create_non_tty_no_args" "provision_reuse_fw" "" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
 assert_eq "$LAST_RC" "1" "create_non_tty_no_args: exits 1 without TTY"
-assert_contains "$LAST_ERR" "Missing exit-node target" "create_non_tty_no_args: preserves existing non-interactive error"
+assert_contains "$LAST_ERR" "Missing exit-node target" "create_non_tty_no_args: returns non-interactive error"
 assert_not_contains "$LAST_OUT" "Select an exit-node location:" "create_non_tty_no_args: does not launch interactive menu"
 
 run_cmd_stdin "delete_non_tty_no_args" "exit_delete_interactive" "" "$GSKY" exit-node delete
 assert_eq "$LAST_RC" "1" "delete_non_tty_no_args: exits 1 without TTY"
-assert_contains "$LAST_ERR" "Missing exit-node instance name" "delete_non_tty_no_args: preserves existing non-interactive error"
+assert_contains "$LAST_ERR" "Missing exit-node instance name" "delete_non_tty_no_args: returns non-interactive error"
 assert_not_contains "$LAST_OUT" "Select an exit node to delete" "delete_non_tty_no_args: does not launch interactive menu"
 
 # --- Interactive TTY picker: gsky exit-node create ---

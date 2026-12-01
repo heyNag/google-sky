@@ -3,11 +3,11 @@ set -euo pipefail
 
 CONFIG_DIR="${GSKY_CONFIG_DIR:-$HOME/.config/gsky}"
 CONFIG_FILE="$CONFIG_DIR/config.env"
-TMP_LIFECYCLE=""
+TMP_DIR=""
 
 cleanup() {
-  if [[ -n "${TMP_LIFECYCLE:-}" && -f "$TMP_LIFECYCLE" ]]; then
-    rm -f "$TMP_LIFECYCLE"
+  if [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]]; then
+    rm -rf "$TMP_DIR"
   fi
 }
 
@@ -159,6 +159,7 @@ ensure_storage_api() {
 
 cmd_create() {
   local experiment="colab"
+  local has_experiment=0
   local explicit_bucket=""
   local explicit_project=""
   local location="us-west1"
@@ -196,7 +197,14 @@ cmd_create() {
         exit 1
         ;;
       *)
-        experiment="$1"
+        if [[ "$has_experiment" -eq 0 ]]; then
+          experiment="$1"
+          has_experiment=1
+        else
+          echo "Unexpected argument: $1" >&2
+          usage >&2
+          exit 1
+        fi
         ;;
     esac
     shift
@@ -248,9 +256,10 @@ cmd_create() {
       --quiet
   fi
 
-  TMP_LIFECYCLE="$(mktemp "${TMPDIR:-/tmp}/gsky-colab-lifecycle.XXXXXX")"
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-colab.XXXXXX")"
+  local lifecycle_file="$TMP_DIR/lifecycle.json"
   if [[ "$no_expire" -eq 1 ]]; then
-    cat > "$TMP_LIFECYCLE" <<'EOF'
+    cat > "$lifecycle_file" <<'EOF'
 {
   "rule": [
     {
@@ -261,7 +270,7 @@ cmd_create() {
 }
 EOF
   else
-    cat > "$TMP_LIFECYCLE" <<EOF
+    cat > "$lifecycle_file" <<EOF
 {
   "rule": [
     {
@@ -280,14 +289,11 @@ EOF
   gcloud storage buckets update "$uri" \
     --project="$project" \
     --update-labels="service=colab,experiment=${experiment}" \
-    --lifecycle-file="$TMP_LIFECYCLE" \
+    --lifecycle-file="$lifecycle_file" \
     --soft-delete-duration=0 \
     --uniform-bucket-level-access \
     --public-access-prevention \
     --quiet
-
-  rm -f "$TMP_LIFECYCLE"
-  TMP_LIFECYCLE=""
 
   cat <<EOF
 
@@ -327,9 +333,9 @@ cmd_list() {
   resolve_lab_project "$explicit_project"
   local project="$LAB_PROJECT"
   local tab=$'\t'
-  local tmp_raw
-  tmp_raw="$(mktemp "${TMPDIR:-/tmp}/gsky-colab-list.XXXXXX")"
-  TMP_LIFECYCLE="$tmp_raw"
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-colab.XXXXXX")"
+  local tmp_raw="$TMP_DIR/list.raw"
+  local tmp_tsv="$TMP_DIR/list.tsv"
 
   if ! gcloud storage buckets list \
     --project="$project" \
@@ -344,7 +350,6 @@ cmd_list() {
     return 0
   fi
 
-  local tmp_tsv="${tmp_raw}.tsv"
   awk -F'\t' 'NF > 0 && $1 != "" {
     loc = ($2 != "" ? $2 : "-")
     ltype = ($3 != "" ? $3 : "-")
@@ -354,7 +359,6 @@ cmd_list() {
   }' "$tmp_raw" > "$tmp_tsv"
 
   print_tsv_table "BUCKET${tab}LOCATION${tab}TYPE${tab}STORAGE_CLASS${tab}EXPERIMENT" "$tmp_tsv"
-  rm -f "$tmp_tsv"
 }
 
 cmd_clean_or_delete() {
@@ -437,9 +441,8 @@ cmd_clean_or_delete() {
 
   if [[ "$mode" == "clean" ]]; then
     echo "Removing all objects from ${uri}..."
-    local rm_err
-    rm_err="$(mktemp "${TMPDIR:-/tmp}/gsky-colab-rm.XXXXXX")"
-    TMP_LIFECYCLE="$rm_err"
+    TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-colab.XXXXXX")"
+    local rm_err="$TMP_DIR/rm.err"
     if ! gcloud storage rm --recursive --all-versions "${uri}/**" --project="$project" --quiet 2>"$rm_err"; then
       if grep -qiE 'matched no objects|not found' "$rm_err"; then
         echo "Bucket '${uri}' is already empty."

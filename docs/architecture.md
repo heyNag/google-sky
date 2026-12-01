@@ -8,8 +8,8 @@ This document explains **why** the Google Cloud setup is structured this way, **
 | --- | --- | --- | --- |
 | Gemini API keys, AI Studio, API-billed agents | `*-ai` | `ai` | Enable `generativelanguage.googleapis.com` only; create one named, API-restricted key per app/tool; store secrets in 1Password. |
 | Firebase Studio workspaces, web/mobile apps, Cloud Run services | `*-apps` | `apps` | Keep Cloud Run at `min-instances=0` so idle apps cost ₹0. Promote a major public app to its own `*-<app>-prod` project only when it outgrows `*-apps`. |
-| Core platform guardrails (`stop-billing`, `billing-alerts`), Tailscale exit nodes, Cloud DNS, coldline backups | `*-infra` | `infra` | Tag VMs by role/region (e.g., `gc-exit-us-west1`, `gc-exit-mumbai`) and label resources (`service=tailscale`, `service=backups`). Keep 1 US `e2-micro` in Always Free; keep extra regional VMs stopped when idle. |
-| Colab dataset/checkpoint buckets, tutorials, throwaway tests, local workstation ADC & free dev-tooling APIs (e.g., Developer Knowledge MCP) | `*-lab` | `lab` / `default` | Prefix resources by experiment (`exp-<name>-*`). Anchor local ADC (`application_default_credentials.json`) here to limit global SDK blast radius. Safe to wipe or recreate anytime (re-enable `developerknowledge.googleapis.com` if recreated). |
+| Core platform guardrails (`stop-billing`, `billing-alerts`), Tailscale exit nodes, Cloud DNS, Coldline/Archive backups | `*-infra` | `infra` | Name exit nodes `gc-exit-<city\|region>` and label resources (`service=tailscale`, `service=dns`, `service=backups`). Keep 1 US `e2-micro` in Always Free; stop on-demand non-US `e2-micro` VMs when idle, and delete non-`e2-micro` nodes (e.g., Bangkok `n4-highcpu-2` + `hyperdisk-balanced`) when finished. |
+| Colab dataset/checkpoint buckets, tutorials, throwaway tests, local workstation ADC & free dev-tooling APIs (e.g., Developer Knowledge MCP) | `*-lab` | `lab` / `default` | Prefix resources by experiment (`exp-<name>-*`, label `service=colab`). Anchor local ADC (`application_default_credentials.json`) here to limit global SDK blast radius. Safe to wipe or recreate anytime (re-enable `developerknowledge.googleapis.com` if recreated). |
 
 ## 2. How Quotas, Free Tier & Credits Stack
 
@@ -25,16 +25,16 @@ Route each workload to the lowest-cost layer first:
 ```mermaid
 flowchart LR
     BUD["Single Monthly Budget<br/>(exclude-all-credits)"] -->|50% / 80% / 100% / 120%| PS["Pub/Sub Topic<br/>billing-alerts"]
-    PS --> FN["Gen2 Cloud Run Function<br/>stop-billing (asia-south1)"]
+    PS --> FN["Gen2 Cloud Run Function<br/>stop-billing (default: asia-south1)"]
     FN -->|"< 100%"| NOOP["Log only — no action"]
-    FN -->|">= 100% (Tier 1)"| T1["Unlink all workload projects<br/>(*-ai, *-apps, *-lab, future)<br/>Keep *-infra online"]
+    FN -->|">= 100% (Tier 1)"| T1["Unlink all workload projects<br/>(*-ai, *-apps, *-lab, any other)<br/>Keep *-infra online"]
     FN -->|">= 120% (Tier 2)"| T2["Unlink *-infra too<br/>(full emergency stop)"]
 ```
 
 - **One Budget for Everything:** A single monthly account-wide budget (`exclude-all-credits`, thresholds `50%`, `80%`, `100%`, `120%`) publishes to `projects/<infra>/topics/billing-alerts`. Never create duplicate budgets that can drift out of sync.
 - **Dynamic Discovery:** `stop-billing` queries the Cloud Billing API at runtime for every project linked to the billing account. Any new project linked to the billing account is automatically protected with zero code changes.
 - **Two-Tier Cutoff:**
-  - **Tier 1 (`>= 100%`):** Unlinks all workload projects (`*-ai`, `*-apps`, `*-lab`, and any future projects) while keeping `*-infra` online so DNS, Tailscale, and `stop-billing` stay reachable.
+  - **Tier 1 (`>= 100%`):** Unlinks all workload projects (`*-ai`, `*-apps`, `*-lab`, and any other linked projects) while keeping `*-infra` online so DNS, Tailscale, and `stop-billing` stay reachable.
   - **Tier 2 (`>= 120%`):** Unlinks `*-infra` as well if spend continues rising.
 - **Zero Idle Cost:** Deployed as Gen2 Cloud Run (`min-instances=0`, `max-instances=1`, `256Mi`) inside the Always Free tier.
 
@@ -43,8 +43,8 @@ flowchart LR
 1. **Pick the right project** from Section 1 (and activate its `gcloud` config: `ai`, `apps`, `infra`, or `lab`).
 2. **If creating a brand-new project:** Link it to the single open billing account (`gsky` / `gcloud billing projects link`)—it automatically inherits the budget and `stop-billing` guardrail.
 3. **Enable minimal APIs only:** Do not bulk-enable unused APIs.
-4. **Label and name cleanly:** Use `<role>-<region>` for VMs and `service=<name>` labels for cost visibility in Billing Reports.
-5. **Keep secrets out of Git:** Never commit API keys or `~/.config/gsky/config.env`; inject secrets via 1Password / environment variables.
+4. **Label and name cleanly:** Use `gc-exit-<city|region>` for exit-node VMs, `exp-<experiment>-<lab-project>` for Colab buckets, and `service=<name>` labels (`service=tailscale`, `service=dns`, `service=backups`, `service=colab`) for cost visibility in Billing Reports.
+5. **Keep secrets out of Git:** Never commit API keys, service account JSON keys, `~/.config/gcloud/application_default_credentials.json`, `~/.config/gsky/config.env`, or local DNS zone exports (`*.zone`); inject secrets via 1Password / environment variables.
 
 ## 5. Scaling Path (Pro → Ultra & Optional Organization)
 

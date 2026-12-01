@@ -234,7 +234,7 @@ run_cmd_stdin() {
 }
 
 # =============================================================================
-# Milestone 3a: Cloud DNS (infra/dns/provision-zone.sh)
+# Cloud DNS (infra/dns/provision-zone.sh)
 # =============================================================================
 
 run_cmd "dns_fresh" "dns_fresh" env -u GSKY_INFRA_PROJECT -u GSKY_DNS_DOMAIN "$DNS_PROVISION" --domain=Example.COM.
@@ -265,7 +265,7 @@ assert_eq "$LAST_RC" "1" "dns_missing_domain: exits 1"
 assert_contains "$LAST_ERR" "Missing domain" "dns_missing_domain: reports missing domain"
 
 # =============================================================================
-# Milestone 3b: Coldline/Archive Backups (infra/backups/)
+# Coldline/Archive Backups (infra/backups/)
 # =============================================================================
 
 json_rc=0
@@ -298,7 +298,7 @@ assert_eq "$LAST_RC" "1" "backup_bad_class: exits 1"
 assert_contains "$LAST_ERR" "Invalid --storage-class" "backup_bad_class: enforces COLDLINE or ARCHIVE"
 
 # =============================================================================
-# Milestone 4: Colab Dataset Bucket (infra/lab/colab-bucket.sh + gsky lab-bucket)
+# Colab Dataset Buckets (infra/lab/colab-bucket.sh + gsky lab-bucket)
 # =============================================================================
 
 run_cmd "colab_create_default" "colab_fresh" env -u GSKY_LAB_PROJECT -u GSKY_PROJECTS "$GSKY" lab-bucket create
@@ -357,6 +357,10 @@ assert_contains "$LAST_LOG" "storage rm --recursive --all-versions gs://exp-visi
 run_cmd_stdin "colab_delete_confirm_y" "colab_existing" $'y\n' "$GSKY" lab-bucket delete
 assert_eq "$LAST_RC" "0" "colab_delete_confirm_y: deletes default bucket on y"
 assert_contains "$LAST_LOG" "storage rm --recursive --all-versions gs://exp-colab-demo-lab --project=demo-lab --quiet" "colab_delete_confirm_y: targets default exp-colab-demo-lab"
+
+run_cmd "colab_extra_positional_arg" "colab_fresh" "$GSKY" lab-bucket create vision extra
+assert_eq "$LAST_RC" "1" "colab_extra_positional_arg: exits 1 on extra positional arg"
+assert_contains "$LAST_ERR" "Unexpected argument: extra" "colab_extra_positional_arg: reports unexpected argument"
 
 run_cmd "colab_delete_not_found" "colab_not_found" "$GSKY" lab-bucket delete ghost --yes
 assert_eq "$LAST_RC" "1" "colab_delete_not_found: exits 1"

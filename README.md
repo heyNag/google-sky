@@ -21,8 +21,8 @@ flowchart TB
     subgraph Projects["4 Isolated GCP Projects"]
         AI["*-ai<br/>AI Studio · Gemini API Keys"]
         APPS["*-apps<br/>Firebase · Cloud Run"]
-        INFRA["*-infra (Core Platform)<br/>stop-billing · Tailscale · DNS"]
-        LAB["*-lab<br/>Colab Storage · Sandbox"]
+        INFRA["*-infra (Core Platform)<br/>stop-billing · Tailscale · DNS · Backups"]
+        LAB["*-lab<br/>Colab Storage · Local ADC · Sandbox"]
     end
 
     CLI -.-> BA
@@ -35,14 +35,14 @@ flowchart TB
 
 ```text
 google-sky/
-├── AGENTS.md                 # Rules and boundaries for AI agents
-├── Makefile                  # Local validation and optional CLI install
-├── ROADMAP.md                # Prioritized next milestones for Antigravity
+├── AGENTS.md                     # Rules and boundaries for AI agents
+├── Makefile                      # Syntax checks, linting, offline tests, and optional CLI install
+├── ROADMAP.md                    # Implemented capabilities and deferred items
 ├── cli/
-│   └── gsky                      # Account-agnostic CLI (init, status, budget, relink, exit-node, lab-bucket)
+│   └── gsky                      # Account-agnostic GCP control-plane CLI
 ├── docs/
-│   ├── architecture.md           # Design rationale, where to create resources, scaling path
-│   └── runbook.md                # Bookmarks, Pro/Ultra budget commands, recovery steps
+│   ├── architecture.md           # Design rationale, project boundaries, guardrails, scaling path
+│   └── runbook.md                # Everyday operations, budget caps, exit nodes, DNS/backups, ADC, recovery
 ├── infra/
 │   ├── README.md                 # Personal GCP infrastructure overview
 │   ├── backups/                  # Regional Coldline/Archive backup bucket & lifecycle policy (*-infra)
@@ -52,9 +52,9 @@ google-sky/
 ├── platform/
 │   └── stop-billing/             # Two-tier Gen2 Cloud Run billing kill-switch
 └── tests/
-    ├── test_exit_node.sh         # Offline mock-gcloud & PTY tests for tailscale provisioning & exit-node CLI
-    ├── test_gsky_status.sh       # Offline mock-gcloud unit tests for gsky status audit
-    └── test_infra_milestones.sh  # Offline mock-gcloud unit tests for DNS, backups, and Colab buckets
+    ├── test_exit_node.sh         # Offline mock-gcloud & PTY tests for Tailscale provisioning & exit-node CLI
+    ├── test_gsky_status.sh       # Offline mock-gcloud unit tests for gsky status & relink
+    └── test_infra_modules.sh     # Offline mock-gcloud unit tests for DNS, backups, and Colab buckets
 ```
 
 ## Quick Start
@@ -65,7 +65,7 @@ google-sky/
    ./cli/gsky init
    ```
 
-2. Check projects, budget, and active resources:
+2. Check active `gcloud` config, budget, linked projects, and idle resources:
 
    ```bash
    ./cli/gsky status
@@ -97,8 +97,18 @@ google-sky/
    ./cli/gsky lab-bucket clean                   # wipe objects; or 'lab-bucket delete' to remove bucket
    ```
 
-6. When you're ready to add `gsky` to your `PATH` (after dotfiles setup):
+6. Optionally symlink `gsky` onto your `PATH` (defaults to `~/.local/bin/gsky`):
 
    ```bash
    make install
    ```
+
+## Validation
+
+Run syntax checks, `shellcheck` linting, and offline mock-`gcloud` test suites (zero live GCP calls):
+
+```bash
+make check
+make lint
+make test
+```
