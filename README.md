@@ -73,12 +73,13 @@ google-sky/
    ./cli/gsky budget 900
    ```
 
-4. Provision or manage Tailscale exit nodes across any GCP region (Always Free `us-west1` `e2-micro`/`30GB`, on-demand `e2-micro` aliases like `mumbai`/`delhi`/`singapore`/`tokyo`/`london`/`frankfurt`/`sydney`, 4th-gen-only `bangkok` `n4-highcpu-2`/`hyperdisk-balanced`, or any `--zone=<gcp-zone>` with optional `--machine-type` and `--disk-type`):
+4. Provision or manage Tailscale exit nodes across any GCP region — run `gsky exit-node create` or `gsky exit-node delete` with no arguments in an interactive terminal for a numbered picker, or pass a profile/zone directly (Always Free `us-west1`, on-demand `e2-micro` aliases like `mumbai`/`delhi`/`singapore`/`tokyo`/`london`/`frankfurt`/`sydney`, 4th-gen-only `bangkok`, or any `--zone=<gcp-zone>`):
 
    ```bash
    ./cli/gsky exit-node list
-   ./cli/gsky exit-node create bangkok --spot
-   ./cli/gsky exit-node delete gc-exit-bangkok   # runs best-effort tailscale logout if RUNNING
+   ./cli/gsky exit-node create                   # interactive location, Spot/Standard & optional auth-key picker
+   ./cli/gsky exit-node create bangkok --spot    # non-interactive / scripted
+   ./cli/gsky exit-node delete                   # interactive picker; runs best-effort tailscale logout if RUNNING
    ```
 
    > For non-`e2-micro` nodes (such as Bangkok's `n4-highcpu-2` + `hyperdisk-balanced`), prefer `--spot` and run `gsky exit-node delete` when done. See [`infra/tailscale/README.md`](infra/tailscale/README.md) for the full location & machine/disk table.

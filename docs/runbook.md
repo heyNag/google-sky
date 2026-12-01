@@ -45,10 +45,10 @@ gsky deploy-killswitch
 
 # Manage Tailscale exit nodes in *-infra (across any GCP zone)
 gsky exit-node list
-gsky exit-node create mumbai                    # or: delhi, bangkok/bkk, singapore, tokyo, london, --zone=<gcp-zone> [--name=SLUG] [--spot]
+gsky exit-node create                           # interactive numbered location picker (TTY); or pass profile/--zone
 gsky exit-node start gc-exit-mumbai
 gsky exit-node stop gc-exit-mumbai
-gsky exit-node delete gc-exit-bangkok --yes     # best-effort tailscale logout if RUNNING, deletes VM + boot disk, keeps firewall rules
+gsky exit-node delete                           # interactive numbered picker (TTY); or pass <name> [--yes]
 ```
 
 ## Tailscale Exit Nodes (Always Free US + On-Demand / Ephemeral Regions)
@@ -68,6 +68,9 @@ All nodes share the `tailscale-exit` firewall rules (UDP `41641`, IAP-only TCP `
 | `sydney` (`australia-southeast1`) | `gc-exit-sydney` | `australia-southeast1-a` | `e2-micro` | `10GB pd-standard` | Ephemeral / stop when idle |
 
 ```bash
+# Guided interactive picker in a terminal (location, smart Spot/Standard default, optional silent TS_AUTHKEY)
+gsky exit-node create
+
 # Always Free US node (e2-micro, us-west1-b, 30GB pd-standard, STANDARD)
 gsky exit-node create us-west1
 

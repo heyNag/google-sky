@@ -33,13 +33,16 @@ All nodes share the same baseline hardening and networking:
   - `deny-tailscale-public-ssh` (priority `1100`): deny `tcp:22` from `0.0.0.0/0` (overrides `default-allow-ssh` so port 22 is never exposed publicly)
 - **Spot preemption safety:** Passing `--spot` sets `--provisioning-model=SPOT --instance-termination-action=STOP` (stopping rather than deleting the VM on preemption so Tailscale state stays intact). `--spot` is disallowed on the `us-west1` profile to preserve Always Free eligibility.
 
-## Provision & Enroll (Default Interactive Login)
+## Provision & Enroll (Interactive Picker or Direct Flags)
+
+Run `gsky exit-node create` with no arguments in an interactive terminal (`[[ -t 0 ]]`) for a guided numbered picker covering all 9 built-in locations plus `10) custom` (automatically skipping the Spot prompt for Always Free `us-west1`, defaulting to Spot for non-`e2-micro` regions like `bangkok`, defaulting to Standard for `e2-micro` regions, and silently prompting for an optional `TS_AUTHKEY` via `read -rs` when not already set in the environment):
 
 ```bash
-# Always Free US node
-gsky exit-node create us-west1
+# Guided interactive picker (TTY only)
+gsky exit-node create
 
-# On-demand e2-micro nodes
+# Direct / non-interactive commands
+gsky exit-node create us-west1
 gsky exit-node create mumbai --spot
 gsky exit-node create tokyo
 
@@ -77,6 +80,7 @@ TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot
 gsky exit-node list
 gsky exit-node start gc-exit-mumbai
 gsky exit-node stop gc-exit-mumbai
+gsky exit-node delete                          # interactive numbered picker in a TTY (prompts for confirmation)
 gsky exit-node delete gc-exit-bangkok          # prompts for confirmation; runs best-effort tailscale logout if RUNNING
 gsky exit-node delete gc-exit-bangkok --yes    # non-interactive; deletes VM + boot disk, keeps firewall rules
 ```

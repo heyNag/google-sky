@@ -42,10 +42,10 @@ Usage:
   gsky relink                                Relink all configured projects to your billing account
   gsky deploy-killswitch                     Deploy platform/stop-billing to your infra project
   gsky exit-node list                        List Tailscale exit-node VMs across all zones
-  gsky exit-node create <target> [options]   Create an exit node (profile or --zone=Z; supports --name, --spot, --machine-type, --disk-type)
+  gsky exit-node create [target] [options]   Create an exit node (interactive picker if no args in a TTY)
   gsky exit-node start <name>                Start a stopped Tailscale exit-node VM
   gsky exit-node stop <name>                 Stop a running Tailscale exit-node VM
-  gsky exit-node delete <name> [--yes]       Delete an exit-node VM and its boot disk
+  gsky exit-node delete [name] [--yes]       Delete an exit-node VM and its boot disk (interactive picker if no args in a TTY)
 EOF
 }
 
@@ -526,11 +526,11 @@ exit_node_usage() {
   cat <<'EOF'
 Usage:
   gsky exit-node list                                  List all Tailscale exit-node VMs in GSKY_INFRA_PROJECT
-  gsky exit-node create <profile|--zone=Z> [--name=SLUG] [--spot] [--machine-type=T] [--disk-type=T]
-                                                       Provision an exit node (profile/city alias or any --zone=Z)
+  gsky exit-node create [<profile|--zone=Z>] [options] Provision an exit node (interactive picker when run with no args in a TTY)
+                                                       Options: --name=SLUG, --spot, --machine-type=T, --disk-type=T
   gsky exit-node start <name> [--zone=Z]               Start a stopped Tailscale exit-node VM
   gsky exit-node stop <name> [--zone=Z]                Stop a running Tailscale exit-node VM
-  gsky exit-node delete <name> [--zone=Z] [--yes]      Delete a Tailscale exit-node VM and its boot disk
+  gsky exit-node delete [<name>] [--zone=Z] [--yes]    Delete an exit-node VM and boot disk (interactive picker when no args in a TTY)
 EOF
 }
 
@@ -662,11 +662,162 @@ cmd_exit_node_list() {
   print_tsv_table "NAME${tab}ZONE${tab}MACHINE_TYPE${tab}MODEL${tab}STATUS${tab}EXTERNAL_IP" "$tsv"
 }
 
+cmd_exit_node_create_interactive() {
+  local provisioner="$1"
+  cat <<'EOF'
+Select an exit-node location:
+   1) us-west1   (us-west1-b)              e2-micro      30GB pd-standard         Always Free (STANDARD only)
+   2) mumbai     (asia-south1-b)           e2-micro      10GB pd-standard         On-demand
+   3) delhi      (asia-south2-a)           e2-micro      10GB pd-standard         On-demand
+   4) singapore  (asia-southeast1-b)       e2-micro      10GB pd-standard         On-demand
+   5) bangkok    (asia-southeast3-a)       n4-highcpu-2  10GB hyperdisk-balanced  On-demand (4th-gen only; Spot recommended)
+   6) tokyo      (asia-northeast1-a)       e2-micro      10GB pd-standard         On-demand
+   7) london     (europe-west2-a)          e2-micro      10GB pd-standard         On-demand
+   8) frankfurt  (europe-west3-a)          e2-micro      10GB pd-standard         On-demand
+   9) sydney     (australia-southeast1-a)  e2-micro      10GB pd-standard         On-demand
+  10) custom     (enter any GCP zone)      customizable  10GB default             On-demand
+EOF
+
+  local choice=""
+  local create_args=()
+  local is_always_free=0
+  local default_spot=0
+
+  while true; do
+    if ! read -r -p "Location [1-10, q to cancel]: " choice; then
+      echo ""
+      echo "Aborted."
+      return 1
+    fi
+    choice="$(trim "$choice")"
+    case "$choice" in
+      q|Q|"")
+        echo "Aborted."
+        return 1
+        ;;
+      1) create_args=("us-west1"); is_always_free=1; default_spot=0; break ;;
+      2) create_args=("mumbai"); default_spot=0; break ;;
+      3) create_args=("delhi"); default_spot=0; break ;;
+      4) create_args=("singapore"); default_spot=0; break ;;
+      5) create_args=("bangkok"); default_spot=1; break ;;
+      6) create_args=("tokyo"); default_spot=0; break ;;
+      7) create_args=("london"); default_spot=0; break ;;
+      8) create_args=("frankfurt"); default_spot=0; break ;;
+      9) create_args=("sydney"); default_spot=0; break ;;
+      10|custom|CUSTOM)
+        local custom_zone=""
+        if ! read -r -p "GCP zone (e.g. europe-north1-a): " custom_zone; then
+          echo ""
+          echo "Aborted."
+          return 1
+        fi
+        custom_zone="$(trim "$custom_zone")"
+        if [[ -z "$custom_zone" ]]; then
+          echo "Aborted."
+          return 1
+        fi
+        validate_gcp_zone "$custom_zone"
+        create_args=("--zone=$custom_zone")
+
+        local custom_slug=""
+        if ! read -r -p "Optional city/name slug (Enter for auto-name): " custom_slug; then
+          echo ""
+          echo "Aborted."
+          return 1
+        fi
+        custom_slug="$(trim "$custom_slug")"
+        if [[ -n "$custom_slug" ]]; then
+          create_args+=("--name=$custom_slug")
+        fi
+
+        if [[ "${custom_zone%-*}" == "asia-southeast3" ]]; then
+          default_spot=1
+        else
+          default_spot=0
+        fi
+        break
+        ;;
+      *)
+        echo "Invalid selection: '$choice'. Enter a number 1-10 or 'q' to cancel." >&2
+        ;;
+    esac
+  done
+
+  if [[ "$is_always_free" -eq 1 ]]; then
+    echo "Using Always Free STANDARD provisioning (e2-micro, 30GB pd-standard)."
+  else
+    local model_choice=""
+    while true; do
+      if [[ "$default_spot" -eq 1 ]]; then
+        if ! read -r -p "Provisioning model — [1] Standard, [2] Spot (recommended) [2]: " model_choice; then
+          echo ""
+          echo "Aborted."
+          return 1
+        fi
+      else
+        if ! read -r -p "Provisioning model — [1] Standard (default), [2] Spot [1]: " model_choice; then
+          echo ""
+          echo "Aborted."
+          return 1
+        fi
+      fi
+      model_choice="$(trim "$model_choice")"
+      if [[ -z "$model_choice" ]]; then
+        if [[ "$default_spot" -eq 1 ]]; then
+          create_args+=("--spot")
+        fi
+        break
+      fi
+      case "$model_choice" in
+        1|standard|STANDARD)
+          break
+          ;;
+        2|spot|SPOT)
+          create_args+=("--spot")
+          break
+          ;;
+        q|Q)
+          echo "Aborted."
+          return 1
+          ;;
+        *)
+          echo "Invalid selection: '$model_choice'. Enter 1 (Standard), 2 (Spot), or q to cancel." >&2
+          ;;
+      esac
+    done
+  fi
+
+  local prompted_authkey=""
+  local use_prompted_key=0
+  if [[ -z "${TS_AUTHKEY:-}" ]]; then
+    read -r -s -p "Optional Tailscale auth key (Enter to skip and use browser login): " prompted_authkey || true
+    echo ""
+    prompted_authkey="$(trim "$prompted_authkey")"
+    if [[ -n "$prompted_authkey" ]]; then
+      use_prompted_key=1
+    fi
+  fi
+
+  local rc=0
+  if [[ "$use_prompted_key" -eq 1 ]]; then
+    TS_AUTHKEY="$prompted_authkey" GSKY_CONFIG_DIR="$CONFIG_DIR" "$provisioner" "${create_args[@]}" || rc=$?
+    unset prompted_authkey
+    unset TS_AUTHKEY
+  else
+    GSKY_CONFIG_DIR="$CONFIG_DIR" "$provisioner" "${create_args[@]}" || rc=$?
+  fi
+  return "$rc"
+}
+
 cmd_exit_node_create() {
   local provisioner="$REPO_ROOT/infra/tailscale/provision.sh"
   if [[ ! -x "$provisioner" ]]; then
     echo "Missing executable provisioner script: $provisioner" >&2
     exit 1
+  fi
+  if [[ $# -eq 0 && -t 0 ]]; then
+    cmd_exit_node_create_interactive "$provisioner"
+    return $?
   fi
   GSKY_CONFIG_DIR="$CONFIG_DIR" "$provisioner" "$@"
 }
@@ -744,7 +895,150 @@ cmd_exit_node_power() {
   fi
 }
 
+execute_exit_node_delete() {
+  local name="$1"
+  local zone="$2"
+  local status="$3"
+  local skip_confirm="$4"
+
+  if [[ "$skip_confirm" -ne 1 ]]; then
+    local reply=""
+    read -r -p "Delete exit node '$name' (zone: $zone, status: $status) and its boot disk in $GSKY_INFRA_PROJECT? [y/N]: " reply || true
+    case "$reply" in
+      y|Y|yes|YES) ;;
+      *)
+        echo "Aborted."
+        return 1
+        ;;
+    esac
+  fi
+
+  local logged_out=0
+  if [[ "$status" == "RUNNING" ]]; then
+    echo "Attempting best-effort Tailscale logout on '$name' ($zone) over IAP SSH..."
+    if gcloud compute ssh "$name" \
+      --project="$GSKY_INFRA_PROJECT" \
+      --zone="$zone" \
+      --tunnel-through-iap \
+      --quiet \
+      --command="sudo tailscale logout || true" </dev/null; then
+      logged_out=1
+    else
+      echo "Warning: best-effort Tailscale logout failed; proceeding with VM deletion." >&2
+    fi
+  fi
+
+  echo "Deleting exit node '$name' and its boot disk in $GSKY_INFRA_PROJECT ($zone)..."
+  gcloud compute instances delete "$name" \
+    --project="$GSKY_INFRA_PROJECT" \
+    --zone="$zone" \
+    --delete-disks=boot \
+    --quiet
+
+  echo "Deleted '$name' ($zone) and its boot disk. Shared 'tailscale-exit' firewall rules remain intact."
+  if [[ "$logged_out" -eq 1 ]]; then
+    echo "Tailscale logout attempted before deletion; verify removal if needed at:"
+    echo "  https://login.tailscale.com/admin/machines"
+  else
+    echo "Reminder: if you did not use an ephemeral Tailscale auth key, remove '$name' from the Tailscale Admin Console:"
+    echo "  https://login.tailscale.com/admin/machines"
+  fi
+}
+
+cmd_exit_node_delete_interactive() {
+  require_infra_project
+  GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-node.XXXXXX")"
+  local raw="$GSKY_TMPDIR/delete_nodes.raw"
+  local tsv="$GSKY_TMPDIR/delete_nodes.tsv"
+  local table_tsv="$GSKY_TMPDIR/delete_nodes_table.tsv"
+  local err="$GSKY_TMPDIR/delete_nodes.err"
+  local tab=$'\t'
+
+  if ! gcloud compute instances list \
+    --project="$GSKY_INFRA_PROJECT" \
+    --filter="labels.service=tailscale" \
+    --sort-by="name" \
+    --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),scheduling.provisioningModel,status)" \
+    --quiet >"$raw" 2>"$err"; then
+    if is_api_disabled_error "$err"; then
+      echo "No exit nodes found (compute.googleapis.com is not enabled in $GSKY_INFRA_PROJECT)."
+      return 0
+    fi
+    cat "$err" >&2
+    return 1
+  fi
+
+  if [[ ! -s "$raw" ]]; then
+    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
+    return 0
+  fi
+
+  awk -F'\t' 'NF > 0 && $1 != "" {
+    zone = ($2 != "" ? $2 : "-")
+    mtype = ($3 != "" ? $3 : "-")
+    model = ($4 != "" ? $4 : "STANDARD")
+    status = ($5 != "" ? $5 : "-")
+    printf "%s\t%s\t%s\t%s\t%s\n", $1, zone, mtype, model, status
+  }' "$raw" > "$tsv"
+
+  if [[ ! -s "$tsv" ]]; then
+    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
+    return 0
+  fi
+
+  local node_names=()
+  local node_zones=()
+  local node_statuses=()
+  local idx=0
+  local n z m mod st
+  : > "$table_tsv"
+  while IFS=$'\t' read -r n z m mod st; do
+    idx=$((idx + 1))
+    node_names+=("$n")
+    node_zones+=("$z")
+    node_statuses+=("$st")
+    printf '%d)\t%s\t%s\t%s\t%s\t%s\n' "$idx" "$n" "$z" "$m" "$mod" "$st" >> "$table_tsv"
+  done < "$tsv"
+
+  local count="${#node_names[@]}"
+  echo "Select an exit node to delete in $GSKY_INFRA_PROJECT:"
+  print_tsv_table "#${tab}NAME${tab}ZONE${tab}MACHINE_TYPE${tab}MODEL${tab}STATUS" "$table_tsv"
+
+  local choice=""
+  while true; do
+    if ! read -r -p "Delete which node? [1-${count}, q to cancel]: " choice; then
+      echo ""
+      echo "Aborted."
+      return 1
+    fi
+    choice="$(trim "$choice")"
+    case "$choice" in
+      q|Q|"")
+        echo "Aborted."
+        return 1
+        ;;
+      *[!0-9]*)
+        echo "Invalid selection: '$choice'. Enter a number 1-${count} or 'q' to cancel." >&2
+        ;;
+      *)
+        local num=$((10#$choice))
+        if [[ "$num" -ge 1 && "$num" -le "$count" ]]; then
+          local picked=$((num - 1))
+          execute_exit_node_delete "${node_names[$picked]}" "${node_zones[$picked]}" "${node_statuses[$picked]}" 0
+          return $?
+        fi
+        echo "Invalid selection: '$choice'. Enter a number 1-${count} or 'q' to cancel." >&2
+        ;;
+    esac
+  done
+}
+
 cmd_exit_node_delete() {
+  if [[ $# -eq 0 && -t 0 ]]; then
+    cmd_exit_node_delete_interactive
+    return $?
+  fi
+
   local name=""
   local explicit_zone=""
   local skip_confirm=0
@@ -792,51 +1086,7 @@ cmd_exit_node_delete() {
   validate_gcp_zone "$explicit_zone"
   resolve_exit_node "$name" "$explicit_zone"
 
-  local zone="$EXIT_NODE_ZONE"
-  local status="$EXIT_NODE_STATUS"
-
-  if [[ "$skip_confirm" -ne 1 ]]; then
-    local reply=""
-    read -r -p "Delete exit node '$name' (zone: $zone, status: $status) and its boot disk in $GSKY_INFRA_PROJECT? [y/N]: " reply || true
-    case "$reply" in
-      y|Y|yes|YES) ;;
-      *)
-        echo "Aborted."
-        return 1
-        ;;
-    esac
-  fi
-
-  local logged_out=0
-  if [[ "$status" == "RUNNING" ]]; then
-    echo "Attempting best-effort Tailscale logout on '$name' ($zone) over IAP SSH..."
-    if gcloud compute ssh "$name" \
-      --project="$GSKY_INFRA_PROJECT" \
-      --zone="$zone" \
-      --tunnel-through-iap \
-      --quiet \
-      --command="sudo tailscale logout || true" </dev/null; then
-      logged_out=1
-    else
-      echo "Warning: best-effort Tailscale logout failed; proceeding with VM deletion." >&2
-    fi
-  fi
-
-  echo "Deleting exit node '$name' and its boot disk in $GSKY_INFRA_PROJECT ($zone)..."
-  gcloud compute instances delete "$name" \
-    --project="$GSKY_INFRA_PROJECT" \
-    --zone="$zone" \
-    --delete-disks=boot \
-    --quiet
-
-  echo "Deleted '$name' ($zone) and its boot disk. Shared 'tailscale-exit' firewall rules remain intact."
-  if [[ "$logged_out" -eq 1 ]]; then
-    echo "Tailscale logout attempted before deletion; verify removal if needed at:"
-    echo "  https://login.tailscale.com/admin/machines"
-  else
-    echo "Reminder: if you did not use an ephemeral Tailscale auth key, remove '$name' from the Tailscale Admin Console:"
-    echo "  https://login.tailscale.com/admin/machines"
-  fi
+  execute_exit_node_delete "$name" "$EXIT_NODE_ZONE" "$EXIT_NODE_STATUS" "$skip_confirm"
 }
 
 cmd_exit_node() {

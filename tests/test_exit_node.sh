@@ -184,6 +184,20 @@ case "$scenario" in
     esac
     ;;
 
+  exit_delete_interactive)
+    case "$cmd" in
+      "compute instances list")
+        printf 'gc-exit-delhi%sasia-south2-a%se2-micro%sSTANDARD%sTERMINATED\n' "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-finland%seurope-north1-a%se2-micro%sSPOT%sRUNNING\n' "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-us-west1%sus-west1-b%se2-micro%s%sRUNNING\n' "$tab" "$tab" "$tab" "$tab"
+        exit 0
+        ;;
+      "compute ssh "*|"compute instances delete")
+        exit 0
+        ;;
+    esac
+    ;;
+
   exit_list_empty)
     case "$cmd" in
       "compute instances list")
@@ -354,6 +368,101 @@ run_cmd_stdin() {
   LAST_RC="$rc"
   LAST_OUT="$(cat "$out_file")"
   LAST_ERR="$(cat "$err_file")"
+  LAST_LOG="$(cat "$log_file")"
+  LAST_STATE_DIR="$case_dir/state"
+}
+
+run_cmd_pty() {
+  local name="$1"
+  local scenario="$2"
+  local steps_spec="$3"
+  shift 3
+  local case_dir="$TMP_ROOT/$name"
+  setup_mock_env "$case_dir"
+  mkdir -p "$case_dir/state"
+
+  local out_file="$case_dir/pty.txt"
+  local log_file="$case_dir/gcloud.log"
+  : > "$log_file"
+
+  local rc=0
+  PATH="$case_dir/bin:$PATH" \
+    GSKY_CONFIG_DIR="$case_dir/config" \
+    MOCK_SCENARIO="$scenario" \
+    MOCK_LOG="$log_file" \
+    MOCK_STATE_DIR="$case_dir/state" \
+    PTY_STEPS="$steps_spec" \
+    PTY_OUT="$out_file" \
+    python3 - "$@" <<'PY' || rc=$?
+import errno
+import os
+import pty
+import select
+import sys
+import termios
+import time
+
+cmd = sys.argv[1:]
+raw_steps = os.environ.get("PTY_STEPS", "")
+steps = []
+for line in raw_steps.splitlines():
+    if not line:
+        continue
+    silent = False
+    if line.startswith("SILENT:"):
+        silent = True
+        line = line[len("SILENT:"):]
+    prompt, resp = line.split("|", 1)
+    steps.append((prompt, resp, silent))
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+
+buf = bytearray()
+scan_offset = 0
+step_idx = 0
+
+while True:
+    r, _, _ = select.select([fd], [], [], 10.0)
+    if not r:
+        break
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError as exc:
+        if exc.errno == errno.EIO:
+            break
+        raise
+    if not chunk:
+        break
+    buf.extend(chunk)
+    while step_idx < len(steps):
+        prompt, resp, silent = steps[step_idx]
+        text_since = buf[scan_offset:].decode("utf-8", errors="replace")
+        pos = text_since.find(prompt)
+        if pos != -1:
+            scan_offset += len(text_since[: pos + len(prompt)].encode("utf-8"))
+            if silent:
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    if not (termios.tcgetattr(fd)[3] & termios.ECHO):
+                        break
+                    time.sleep(0.01)
+            os.write(fd, (resp + "\n").encode("utf-8"))
+            step_idx += 1
+        else:
+            break
+
+os.close(fd)
+_, status = os.waitpid(pid, 0)
+with open(os.environ["PTY_OUT"], "wb") as f:
+    f.write(buf)
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+
+  LAST_RC="$rc"
+  LAST_OUT="$(cat "$out_file")"
+  LAST_ERR=""
   LAST_LOG="$(cat "$log_file")"
   LAST_STATE_DIR="$case_dir/state"
 }
@@ -714,6 +823,98 @@ assert_contains "$LAST_LOG" "compute instances stop dup-node --project=demo-infr
 run_cmd "exit_unknown_subcmd" "exit_running" "$GSKY" exit-node restart
 assert_eq "$LAST_RC" "1" "exit_unknown_subcmd: exits 1"
 assert_contains "$LAST_ERR" "Unknown exit-node subcommand: restart" "exit_unknown_subcmd: prints error"
+
+# --- Non-TTY behavior preserved when no args are passed ---
+run_cmd_stdin "create_non_tty_no_args" "provision_reuse_fw" "" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
+assert_eq "$LAST_RC" "1" "create_non_tty_no_args: exits 1 without TTY"
+assert_contains "$LAST_ERR" "Missing exit-node target" "create_non_tty_no_args: preserves existing non-interactive error"
+assert_not_contains "$LAST_OUT" "Select an exit-node location:" "create_non_tty_no_args: does not launch interactive menu"
+
+run_cmd_stdin "delete_non_tty_no_args" "exit_delete_interactive" "" "$GSKY" exit-node delete
+assert_eq "$LAST_RC" "1" "delete_non_tty_no_args: exits 1 without TTY"
+assert_contains "$LAST_ERR" "Missing exit-node instance name" "delete_non_tty_no_args: preserves existing non-interactive error"
+assert_not_contains "$LAST_OUT" "Select an exit node to delete" "delete_non_tty_no_args: does not launch interactive menu"
+
+# --- Interactive TTY picker: gsky exit-node create ---
+run_cmd_pty "pty_create_us_west1" "provision_reuse_fw" \
+  $'Location [1-10, q to cancel]:|1\nOptional Tailscale auth key|' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
+assert_eq "$LAST_RC" "0" "pty_create_us_west1: exit code 0"
+assert_contains "$LAST_OUT" "1) us-west1" "pty_create_us_west1: shows us-west1"
+assert_contains "$LAST_OUT" "5) bangkok" "pty_create_us_west1: shows bangkok"
+assert_contains "$LAST_OUT" "10) custom" "pty_create_us_west1: shows custom option"
+assert_not_contains "$LAST_OUT" "Provisioning model" "pty_create_us_west1: skips Spot prompt for Always Free us-west1"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-us-west1" "pty_create_us_west1: creates gc-exit-us-west1"
+assert_contains "$LAST_LOG" "--boot-disk-size=30GB" "pty_create_us_west1: uses 30GB Always Free disk"
+assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "pty_create_us_west1: uses STANDARD model"
+assert_not_contains "$LAST_LOG" "compute ssh" "pty_create_us_west1: skips authkey SSH when user presses Enter"
+
+run_cmd_pty "pty_create_bangkok_default_spot_silent_key" "provision_reuse_fw" \
+  $'Location [1-10, q to cancel]: |5\nSpot (recommended) [2]: |\nSILENT:browser login): |tskey-auth-pty-secret' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
+assert_eq "$LAST_RC" "0" "pty_create_bangkok_default_spot_silent_key: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "pty_create_bangkok_default_spot_silent_key: creates gc-exit-bangkok"
+assert_contains "$LAST_LOG" "--zone=asia-southeast3-a" "pty_create_bangkok_default_spot_silent_key: uses asia-southeast3-a"
+assert_contains "$LAST_LOG" "--machine-type=n4-highcpu-2" "pty_create_bangkok_default_spot_silent_key: uses n4-highcpu-2"
+assert_contains "$LAST_LOG" "--boot-disk-type=hyperdisk-balanced" "pty_create_bangkok_default_spot_silent_key: uses hyperdisk-balanced"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "pty_create_bangkok_default_spot_silent_key: defaults bangkok to Spot on Enter"
+assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "pty_create_bangkok_default_spot_silent_key: sets STOP on preemption"
+assert_not_contains "$LAST_OUT" "tskey-auth-pty-secret" "pty_create_bangkok_default_spot_silent_key: read -rs does not echo auth key to PTY"
+assert_not_contains "$LAST_LOG" "tskey-auth-pty-secret" "pty_create_bangkok_default_spot_silent_key: auth key never leaks to gcloud argv"
+assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-pty-secret" "pty_create_bangkok_default_spot_silent_key: passes prompted auth key to provision.sh"
+
+run_cmd_pty "pty_create_mumbai_default_std_env_key" "provision_reuse_fw" \
+  $'Location [1-10, q to cancel]:|2\nStandard (default), [2] Spot [1]:|' \
+  env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-env-preset" GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
+assert_eq "$LAST_RC" "0" "pty_create_mumbai_default_std_env_key: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-mumbai" "pty_create_mumbai_default_std_env_key: creates gc-exit-mumbai"
+assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "pty_create_mumbai_default_std_env_key: defaults e2-micro region to Standard on Enter"
+assert_not_contains "$LAST_OUT" "Optional Tailscale auth key" "pty_create_mumbai_default_std_env_key: skips authkey prompt when TS_AUTHKEY already set in env"
+assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-env-preset" "pty_create_mumbai_default_std_env_key: uses env TS_AUTHKEY"
+
+run_cmd_pty "pty_create_custom_zone" "provision_reuse_fw" \
+  $'Location [1-10, q to cancel]:|10\nGCP zone|europe-north1-a\nOptional city/name slug|finland\nStandard (default), [2] Spot [1]:|2\nOptional Tailscale auth key|' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
+assert_eq "$LAST_RC" "0" "pty_create_custom_zone: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-finland" "pty_create_custom_zone: creates gc-exit-finland"
+assert_contains "$LAST_LOG" "--zone=europe-north1-a" "pty_create_custom_zone: uses europe-north1-a"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "pty_create_custom_zone: selects Spot"
+assert_not_contains "$LAST_LOG" "compute ssh" "pty_create_custom_zone: uses browser login when authkey skipped"
+
+run_cmd_pty "pty_create_cancel" "provision_reuse_fw" \
+  $'Location [1-10, q to cancel]:|q' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
+assert_eq "$LAST_RC" "1" "pty_create_cancel: exits 1 on q"
+assert_contains "$LAST_OUT" "Aborted." "pty_create_cancel: prints Aborted"
+assert_eq "$LAST_LOG" "" "pty_create_cancel: makes no gcloud calls"
+
+# --- Interactive TTY picker: gsky exit-node delete ---
+run_cmd_pty "pty_delete_pick_running" "exit_delete_interactive" \
+  $'Delete which node? [1-3, q to cancel]:|2\n[y/N]:|y' \
+  "$GSKY" exit-node delete
+assert_eq "$LAST_RC" "0" "pty_delete_pick_running: exit code 0"
+assert_contains "$LAST_OUT" "1)" "pty_delete_pick_running: lists numbered nodes"
+assert_contains "$LAST_OUT" "gc-exit-finland" "pty_delete_pick_running: shows gc-exit-finland"
+assert_contains "$LAST_LOG" "compute ssh gc-exit-finland --project=demo-infra --zone=europe-north1-a --tunnel-through-iap --quiet --command=sudo tailscale logout || true" "pty_delete_pick_running: runs best-effort logout on picked RUNNING node"
+assert_contains "$LAST_LOG" "compute instances delete gc-exit-finland --project=demo-infra --zone=europe-north1-a --delete-disks=boot --quiet" "pty_delete_pick_running: deletes picked node and boot disk"
+
+run_cmd_pty "pty_delete_pick_abort_confirm" "exit_delete_interactive" \
+  $'Delete which node? [1-3, q to cancel]:|1\n[y/N]:|n' \
+  "$GSKY" exit-node delete
+assert_eq "$LAST_RC" "1" "pty_delete_pick_abort_confirm: exits 1 when confirmation declined"
+assert_contains "$LAST_OUT" "Aborted." "pty_delete_pick_abort_confirm: prints Aborted"
+assert_not_contains "$LAST_LOG" "compute instances delete" "pty_delete_pick_abort_confirm: does not delete VM"
+
+run_cmd_pty "pty_delete_cancel" "exit_delete_interactive" \
+  $'Delete which node? [1-3, q to cancel]:|q' \
+  "$GSKY" exit-node delete
+assert_eq "$LAST_RC" "1" "pty_delete_cancel: exits 1 on q"
+assert_contains "$LAST_OUT" "Aborted." "pty_delete_cancel: prints Aborted"
+assert_not_contains "$LAST_LOG" "compute instances delete" "pty_delete_cancel: does not delete VM"
+
+run_cmd_pty "pty_delete_empty" "exit_list_empty" "" "$GSKY" exit-node delete
+assert_eq "$LAST_RC" "0" "pty_delete_empty: exits 0 when no nodes exist"
+assert_contains "$LAST_OUT" "No Tailscale exit nodes found in demo-infra." "pty_delete_empty: prints empty message"
 
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
