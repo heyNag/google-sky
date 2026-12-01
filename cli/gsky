@@ -3,9 +3,23 @@ set -euo pipefail
 
 CONFIG_DIR="${GSKY_CONFIG_DIR:-$HOME/.config/gsky}"
 CONFIG_FILE="$CONFIG_DIR/config.env"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+resolve_script_dir() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="$dir/$src"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+SCRIPT_DIR="$(resolve_script_dir)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GSKY_TMPDIR=""
+EXIT_NODE_ZONE=""
+EXIT_NODE_STATUS=""
 
 cleanup() {
   if [[ -n "${GSKY_TMPDIR:-}" && -d "$GSKY_TMPDIR" ]]; then
@@ -22,14 +36,16 @@ usage() {
 gsky — Account-agnostic personal Google Cloud control plane CLI
 
 Usage:
-  gsky init                     Configure billing account, budget ID, and projects locally
-  gsky status                   Show active gcloud config, budget, linked projects, and idle-resource audit
-  gsky budget [AMOUNT]          Show current budget or update it (e.g. gsky budget 900)
-  gsky relink                   Relink all configured projects to your billing account
-  gsky deploy-killswitch        Deploy platform/stop-billing to your infra project
-  gsky exit-node list           List Tailscale exit-node VMs in your infra project
-  gsky exit-node start <name>   Start a stopped Tailscale exit-node VM
-  gsky exit-node stop <name>    Stop a running Tailscale exit-node VM
+  gsky init                                  Configure billing account, budget ID, and projects locally
+  gsky status                                Show active gcloud config, budget, linked projects, and idle-resource audit
+  gsky budget [AMOUNT]                       Show current budget or update it (e.g. gsky budget 900)
+  gsky relink                                Relink all configured projects to your billing account
+  gsky deploy-killswitch                     Deploy platform/stop-billing to your infra project
+  gsky exit-node list                        List Tailscale exit-node VMs across all zones
+  gsky exit-node create <target> [--name=SLUG] [--spot]  Create an exit node (profile or --zone=Z)
+  gsky exit-node start <name>                Start a stopped Tailscale exit-node VM
+  gsky exit-node stop <name>                 Stop a running Tailscale exit-node VM
+  gsky exit-node delete <name> [--yes]       Delete an exit-node VM and its boot disk
 EOF
 }
 
@@ -509,9 +525,11 @@ cmd_deploy_killswitch() {
 exit_node_usage() {
   cat <<'EOF'
 Usage:
-  gsky exit-node list                     List Tailscale exit-node VMs in GSKY_INFRA_PROJECT
-  gsky exit-node start <name> [--zone=Z]  Start a stopped Tailscale exit-node VM
-  gsky exit-node stop <name> [--zone=Z]   Stop a running Tailscale exit-node VM
+  gsky exit-node list                                  List all Tailscale exit-node VMs in GSKY_INFRA_PROJECT
+  gsky exit-node create <profile|--zone=Z> [--name=SLUG] [--spot]  Provision an exit node (profile/city alias or any --zone=Z)
+  gsky exit-node start <name> [--zone=Z]               Start a stopped Tailscale exit-node VM
+  gsky exit-node stop <name> [--zone=Z]                Stop a running Tailscale exit-node VM
+  gsky exit-node delete <name> [--zone=Z] [--yes]      Delete a Tailscale exit-node VM and its boot disk
 EOF
 }
 
@@ -523,107 +541,30 @@ require_infra_project() {
   fi
 }
 
-cmd_exit_node_list() {
-  require_infra_project
-  GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-node.XXXXXX")"
-  local raw="$GSKY_TMPDIR/exit_nodes.raw"
-  local tsv="$GSKY_TMPDIR/exit_nodes.tsv"
-  local err="$GSKY_TMPDIR/exit_nodes.err"
-  local tab=$'\t'
-
-  if ! gcloud compute instances list \
-    --project="$GSKY_INFRA_PROJECT" \
-    --filter="labels.service=tailscale" \
-    --sort-by="name" \
-    --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),scheduling.provisioningModel,status,networkInterfaces[].accessConfigs[0].natIP.notnull().list())" \
-    --quiet >"$raw" 2>"$err"; then
-    if is_api_disabled_error "$err"; then
-      echo "No exit nodes found (compute.googleapis.com is not enabled in $GSKY_INFRA_PROJECT)."
-      return 0
-    fi
-    cat "$err" >&2
-    return 1
-  fi
-
-  if [[ ! -s "$raw" ]]; then
-    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
-    return 0
-  fi
-
-  awk -F'\t' 'NF > 0 && $1 != "" {
-    zone = ($2 != "" ? $2 : "-")
-    mtype = ($3 != "" ? $3 : "-")
-    model = ($4 != "" ? $4 : "STANDARD")
-    status = ($5 != "" ? $5 : "-")
-    ip = ($6 != "" ? $6 : "-")
-    printf "%s\t%s\t%s\t%s\t%s\t%s\n", $1, zone, mtype, model, status, ip
-  }' "$raw" > "$tsv"
-
-  if [[ ! -s "$tsv" ]]; then
-    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
-    return 0
-  fi
-
-  print_tsv_table "NAME${tab}ZONE${tab}MACHINE_TYPE${tab}MODEL${tab}STATUS${tab}EXTERNAL_IP" "$tsv"
-}
-
-cmd_exit_node_power() {
-  local action="$1"
-  shift
-  local name=""
-  local explicit_zone=""
-
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --zone=*)
-        explicit_zone="${1#--zone=}"
-        ;;
-      --zone)
-        if [[ $# -lt 2 ]]; then
-          echo "Missing value for --zone" >&2
-          exit_node_usage >&2
-          exit 1
-        fi
-        explicit_zone="$2"
-        shift
-        ;;
-      -h|--help)
-        exit_node_usage
-        return 0
-        ;;
-      -*)
-        echo "Unknown option: $1" >&2
-        exit_node_usage >&2
-        exit 1
-        ;;
-      *)
-        if [[ -z "$name" ]]; then
-          name="$1"
-        else
-          echo "Unexpected argument: $1" >&2
-          exit_node_usage >&2
-          exit 1
-        fi
-        ;;
-    esac
-    shift
-  done
-
+validate_exit_node_name() {
+  local name="$1"
   if [[ -z "$name" ]]; then
     echo "Missing exit-node instance name." >&2
     exit_node_usage >&2
     exit 1
   fi
-
   if [[ ! "$name" =~ ^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
     echo "Invalid Compute Engine instance name: $name" >&2
     exit 1
   fi
+}
 
-  if [[ -n "$explicit_zone" && ! "$explicit_zone" =~ ^[a-z]+-[a-z0-9-]+-[a-z]$ ]]; then
-    echo "Invalid Compute Engine zone: $explicit_zone" >&2
+validate_gcp_zone() {
+  local zone="$1"
+  if [[ -n "$zone" && ! "$zone" =~ ^[a-z]+-[a-z0-9-]+-[a-z]$ ]]; then
+    echo "Invalid Compute Engine zone: $zone" >&2
     exit 1
   fi
+}
+
+resolve_exit_node() {
+  local name="$1"
+  local explicit_zone="$2"
 
   require_infra_project
   GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-node.XXXXXX")"
@@ -672,9 +613,111 @@ cmd_exit_node_power() {
     return 1
   fi
 
-  local zone status
-  zone="$(awk -F'\t' 'NF > 0 { print $1; exit }' "$matches")"
-  status="$(awk -F'\t' 'NF > 0 { print $2; exit }' "$matches")"
+  EXIT_NODE_ZONE="$(awk -F'\t' 'NF > 0 { print $1; exit }' "$matches")"
+  EXIT_NODE_STATUS="$(awk -F'\t' 'NF > 0 { print $2; exit }' "$matches")"
+}
+
+cmd_exit_node_list() {
+  require_infra_project
+  GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-node.XXXXXX")"
+  local raw="$GSKY_TMPDIR/exit_nodes.raw"
+  local tsv="$GSKY_TMPDIR/exit_nodes.tsv"
+  local err="$GSKY_TMPDIR/exit_nodes.err"
+  local tab=$'\t'
+
+  if ! gcloud compute instances list \
+    --project="$GSKY_INFRA_PROJECT" \
+    --filter="labels.service=tailscale" \
+    --sort-by="name" \
+    --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),scheduling.provisioningModel,status,networkInterfaces[].accessConfigs[0].natIP.notnull().list())" \
+    --quiet >"$raw" 2>"$err"; then
+    if is_api_disabled_error "$err"; then
+      echo "No exit nodes found (compute.googleapis.com is not enabled in $GSKY_INFRA_PROJECT)."
+      return 0
+    fi
+    cat "$err" >&2
+    return 1
+  fi
+
+  if [[ ! -s "$raw" ]]; then
+    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
+    return 0
+  fi
+
+  awk -F'\t' 'NF > 0 && $1 != "" {
+    zone = ($2 != "" ? $2 : "-")
+    mtype = ($3 != "" ? $3 : "-")
+    model = ($4 != "" ? $4 : "STANDARD")
+    status = ($5 != "" ? $5 : "-")
+    ip = ($6 != "" ? $6 : "-")
+    printf "%s\t%s\t%s\t%s\t%s\t%s\n", $1, zone, mtype, model, status, ip
+  }' "$raw" > "$tsv"
+
+  if [[ ! -s "$tsv" ]]; then
+    echo "No Tailscale exit nodes found in $GSKY_INFRA_PROJECT."
+    return 0
+  fi
+
+  print_tsv_table "NAME${tab}ZONE${tab}MACHINE_TYPE${tab}MODEL${tab}STATUS${tab}EXTERNAL_IP" "$tsv"
+}
+
+cmd_exit_node_create() {
+  local provisioner="$REPO_ROOT/infra/tailscale/provision.sh"
+  if [[ ! -x "$provisioner" ]]; then
+    echo "Missing executable provisioner script: $provisioner" >&2
+    exit 1
+  fi
+  GSKY_CONFIG_DIR="$CONFIG_DIR" "$provisioner" "$@"
+}
+
+cmd_exit_node_power() {
+  local action="$1"
+  shift
+  local name=""
+  local explicit_zone=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --zone=*)
+        explicit_zone="${1#--zone=}"
+        ;;
+      --zone)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --zone" >&2
+          exit_node_usage >&2
+          exit 1
+        fi
+        explicit_zone="$2"
+        shift
+        ;;
+      -h|--help)
+        exit_node_usage
+        return 0
+        ;;
+      -*)
+        echo "Unknown option: $1" >&2
+        exit_node_usage >&2
+        exit 1
+        ;;
+      *)
+        if [[ -z "$name" ]]; then
+          name="$1"
+        else
+          echo "Unexpected argument: $1" >&2
+          exit_node_usage >&2
+          exit 1
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  validate_exit_node_name "$name"
+  validate_gcp_zone "$explicit_zone"
+  resolve_exit_node "$name" "$explicit_zone"
+
+  local zone="$EXIT_NODE_ZONE"
+  local status="$EXIT_NODE_STATUS"
 
   if [[ "$action" == "start" && "$status" == "RUNNING" ]]; then
     echo "Exit node '$name' ($zone) is already RUNNING."
@@ -700,6 +743,81 @@ cmd_exit_node_power() {
   fi
 }
 
+cmd_exit_node_delete() {
+  local name=""
+  local explicit_zone=""
+  local skip_confirm=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --zone=*)
+        explicit_zone="${1#--zone=}"
+        ;;
+      --zone)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --zone" >&2
+          exit_node_usage >&2
+          exit 1
+        fi
+        explicit_zone="$2"
+        shift
+        ;;
+      --yes|-y)
+        skip_confirm=1
+        ;;
+      -h|--help)
+        exit_node_usage
+        return 0
+        ;;
+      -*)
+        echo "Unknown option: $1" >&2
+        exit_node_usage >&2
+        exit 1
+        ;;
+      *)
+        if [[ -z "$name" ]]; then
+          name="$1"
+        else
+          echo "Unexpected argument: $1" >&2
+          exit_node_usage >&2
+          exit 1
+        fi
+        ;;
+    esac
+    shift
+  done
+
+  validate_exit_node_name "$name"
+  validate_gcp_zone "$explicit_zone"
+  resolve_exit_node "$name" "$explicit_zone"
+
+  local zone="$EXIT_NODE_ZONE"
+  local status="$EXIT_NODE_STATUS"
+
+  if [[ "$skip_confirm" -ne 1 ]]; then
+    local reply=""
+    read -r -p "Delete exit node '$name' (zone: $zone, status: $status) and its boot disk in $GSKY_INFRA_PROJECT? [y/N]: " reply || true
+    case "$reply" in
+      y|Y|yes|YES) ;;
+      *)
+        echo "Aborted."
+        return 1
+        ;;
+    esac
+  fi
+
+  echo "Deleting exit node '$name' and its boot disk in $GSKY_INFRA_PROJECT ($zone)..."
+  gcloud compute instances delete "$name" \
+    --project="$GSKY_INFRA_PROJECT" \
+    --zone="$zone" \
+    --delete-disks=boot \
+    --quiet
+
+  echo "Deleted '$name' ($zone) and its boot disk. Shared 'tailscale-exit' firewall rules remain intact."
+  echo "Reminder: if you did not use an ephemeral Tailscale auth key, remove '$name' from the Tailscale Admin Console:"
+  echo "  https://login.tailscale.com/admin/machines"
+}
+
 cmd_exit_node() {
   case "${1:-}" in
     list)
@@ -715,6 +833,10 @@ cmd_exit_node() {
       fi
       cmd_exit_node_list
       ;;
+    create)
+      shift
+      cmd_exit_node_create "$@"
+      ;;
     start)
       shift
       cmd_exit_node_power start "$@"
@@ -722,6 +844,10 @@ cmd_exit_node() {
     stop)
       shift
       cmd_exit_node_power stop "$@"
+      ;;
+    delete)
+      shift
+      cmd_exit_node_delete "$@"
       ;;
     -h|--help|"")
       exit_node_usage

@@ -17,6 +17,8 @@ LABEL="service=tailscale"
 IAP_SOURCE_RANGE="35.235.240.0/20"
 
 PROFILE=""
+CUSTOM_ZONE=""
+CUSTOM_NAME=""
 USE_SPOT=0
 INSTANCE_NAME=""
 ZONE=""
@@ -29,13 +31,24 @@ usage() {
 Provision a Google Cloud Tailscale exit node in GSKY_INFRA_PROJECT.
 
 Usage:
-  ./infra/tailscale/provision.sh <profile> [--spot]
-  ./infra/tailscale/provision.sh --region=<profile> [--spot]
+  ./infra/tailscale/provision.sh <profile> [--name=SLUG] [--spot]
+  ./infra/tailscale/provision.sh --region=<profile> [--name=SLUG] [--spot]
+  ./infra/tailscale/provision.sh --zone=<gcp-zone> [--name=SLUG] [--spot]
 
-Profiles:
-  us-west1 (alias: us)           gc-exit-us-west1  us-west1-b     30GB pd-standard  Always Free (STANDARD only)
-  mumbai   (alias: asia-south1)  gc-exit-mumbai    asia-south1-b  10GB pd-standard  On-demand (optional --spot)
-  delhi    (alias: asia-south2)  gc-exit-delhi     asia-south2-a  10GB pd-standard  On-demand (optional --spot)
+Built-in Profiles & City Aliases:
+  us-west1  (alias: us)                   gc-exit-us-west1   us-west1-b              30GB pd-standard  Always Free (STANDARD only)
+  mumbai    (alias: asia-south1)          gc-exit-mumbai     asia-south1-b           10GB pd-standard  On-demand (optional --spot)
+  delhi     (alias: asia-south2)          gc-exit-delhi      asia-south2-a           10GB pd-standard  On-demand (optional --spot)
+  singapore (alias: sg, asia-southeast1)  gc-exit-singapore  asia-southeast1-b       10GB pd-standard  On-demand (optional --spot)
+  tokyo     (alias: asia-northeast1)      gc-exit-tokyo      asia-northeast1-a       10GB pd-standard  On-demand (optional --spot)
+  london    (alias: europe-west2)         gc-exit-london     europe-west2-a          10GB pd-standard  On-demand (optional --spot)
+  frankfurt (alias: europe-west3)         gc-exit-frankfurt  europe-west3-a          10GB pd-standard  On-demand (optional --spot)
+  sydney    (alias: australia-southeast1) gc-exit-sydney     australia-southeast1-a  10GB pd-standard  On-demand (optional --spot)
+
+Arbitrary GCP Zone:
+  --zone=asia-northeast1-b                Maps known regions to city slug (gc-exit-tokyo)
+  --zone=europe-north1-a                  Falls back to gc-exit-<region> (gc-exit-europe-north1)
+  --zone=europe-north1-a --name=finland   Overrides auto-name -> gc-exit-finland
 
 Convenience wrappers:
   ./infra/tailscale/provision-us-west1.sh
@@ -43,10 +56,14 @@ Convenience wrappers:
   ./infra/tailscale/provision-delhi.sh [--spot]
 
 Options:
-  --region=PROFILE   Select exit-node profile (same as positional <profile>)
+  --region=PROFILE   Select a built-in profile or city/region alias
+  --zone=ZONE        Provision in any valid GCP zone (10GB pd-standard, e2-micro,
+                     STANDARD network tier, optional --spot)
+  --name=SLUG        Custom node name slug (produces gc-exit-<slug>; leading
+                     'gc-exit-' is accepted without duplicating the prefix)
   --spot             Use Spot VM pricing (--provisioning-model=SPOT, stop on preemption).
-                     Supported on on-demand nodes (mumbai, delhi); disallowed on us-west1
-                     to preserve Always Free eligibility.
+                     Supported on on-demand/custom nodes; disallowed on the us-west1
+                     profile to preserve Always Free eligibility.
   -h, --help         Show this help message
 
 Configuration:
@@ -58,6 +75,30 @@ Enrollment:
   Optional: set TS_AUTHKEY in the environment at creation time to enroll automatically
             over IAP SSH without persisting the key in git, config, or VM metadata.
 EOF
+}
+
+region_to_slug() {
+  local region="$1"
+  case "$region" in
+    asia-south1) printf '%s' "mumbai" ;;
+    asia-south2) printf '%s' "delhi" ;;
+    asia-southeast1) printf '%s' "singapore" ;;
+    asia-northeast1) printf '%s' "tokyo" ;;
+    europe-west2) printf '%s' "london" ;;
+    europe-west3) printf '%s' "frankfurt" ;;
+    australia-southeast1) printf '%s' "sydney" ;;
+    *) printf '%s' "$region" ;;
+  esac
+}
+
+normalize_name_slug() {
+  local raw="$1"
+  raw="${raw#gc-exit-}"
+  if [[ -z "$raw" || ! "$raw" =~ ^[a-z0-9]([a-z0-9-]{0,53}[a-z0-9])?$ ]]; then
+    echo "Invalid --name slug: '$1' (must use lowercase letters, digits, and hyphens, e.g. 'tokyo')." >&2
+    exit 1
+  fi
+  printf 'gc-exit-%s' "$raw"
 }
 
 parse_args() {
@@ -82,6 +123,30 @@ parse_args() {
         PROFILE="$2"
         shift
         ;;
+      --zone=*)
+        CUSTOM_ZONE="${1#--zone=}"
+        ;;
+      --zone)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --zone" >&2
+          usage >&2
+          exit 1
+        fi
+        CUSTOM_ZONE="$2"
+        shift
+        ;;
+      --name=*)
+        CUSTOM_NAME="${1#--name=}"
+        ;;
+      --name)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --name" >&2
+          usage >&2
+          exit 1
+        fi
+        CUSTOM_NAME="$2"
+        shift
+        ;;
       -*)
         echo "Unknown option: $1" >&2
         usage >&2
@@ -100,41 +165,95 @@ parse_args() {
     shift
   done
 
-  if [[ -z "$PROFILE" ]]; then
-    echo "Missing exit-node profile (expected: us-west1, mumbai, or delhi)." >&2
+  if [[ -n "$PROFILE" && -n "$CUSTOM_ZONE" ]]; then
+    echo "Cannot combine a profile/region ('$PROFILE') with --zone ('$CUSTOM_ZONE'); pass only one." >&2
     usage >&2
     exit 1
   fi
 
-  case "$PROFILE" in
-    us-west1|us)
-      INSTANCE_NAME="gc-exit-us-west1"
-      ZONE="us-west1-b"
-      BOOT_DISK_SIZE="30GB"
-      ON_DEMAND=0
-      if [[ "$USE_SPOT" -eq 1 ]]; then
-        echo "--spot is not allowed for us-west1 (gc-exit-us-west1 must use STANDARD provisioning to qualify for Always Free)." >&2
-        exit 1
-      fi
-      ;;
-    mumbai|asia-south1)
-      INSTANCE_NAME="gc-exit-mumbai"
-      ZONE="asia-south1-b"
-      BOOT_DISK_SIZE="10GB"
-      ON_DEMAND=1
-      ;;
-    delhi|asia-south2)
-      INSTANCE_NAME="gc-exit-delhi"
-      ZONE="asia-south2-a"
-      BOOT_DISK_SIZE="10GB"
-      ON_DEMAND=1
-      ;;
-    *)
-      echo "Unknown exit-node profile: $PROFILE (expected: us-west1, mumbai, or delhi)." >&2
-      usage >&2
+  if [[ -z "$PROFILE" && -z "$CUSTOM_ZONE" ]]; then
+    echo "Missing exit-node target (pass a profile like us-west1|mumbai|delhi|tokyo|singapore|london or --zone=<gcp-zone>)." >&2
+    usage >&2
+    exit 1
+  fi
+
+  if [[ -n "$CUSTOM_ZONE" ]]; then
+    if [[ ! "$CUSTOM_ZONE" =~ ^[a-z]+-[a-z0-9-]+-[a-z]$ ]]; then
+      echo "Invalid GCP zone: $CUSTOM_ZONE (expected format like asia-northeast1-a)." >&2
       exit 1
-      ;;
-  esac
+    fi
+    local derived_region="${CUSTOM_ZONE%-*}"
+    local default_slug
+    default_slug="$(region_to_slug "$derived_region")"
+    INSTANCE_NAME="gc-exit-${default_slug}"
+    ZONE="$CUSTOM_ZONE"
+    BOOT_DISK_SIZE="10GB"
+    ON_DEMAND=1
+  else
+    case "$PROFILE" in
+      us-west1|us)
+        INSTANCE_NAME="gc-exit-us-west1"
+        ZONE="us-west1-b"
+        BOOT_DISK_SIZE="30GB"
+        ON_DEMAND=0
+        if [[ "$USE_SPOT" -eq 1 ]]; then
+          echo "--spot is not allowed for us-west1 (gc-exit-us-west1 must use STANDARD provisioning to qualify for Always Free)." >&2
+          exit 1
+        fi
+        ;;
+      mumbai|asia-south1)
+        INSTANCE_NAME="gc-exit-mumbai"
+        ZONE="asia-south1-b"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      delhi|asia-south2)
+        INSTANCE_NAME="gc-exit-delhi"
+        ZONE="asia-south2-a"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      singapore|sg|asia-southeast1)
+        INSTANCE_NAME="gc-exit-singapore"
+        ZONE="asia-southeast1-b"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      tokyo|asia-northeast1)
+        INSTANCE_NAME="gc-exit-tokyo"
+        ZONE="asia-northeast1-a"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      london|europe-west2)
+        INSTANCE_NAME="gc-exit-london"
+        ZONE="europe-west2-a"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      frankfurt|europe-west3)
+        INSTANCE_NAME="gc-exit-frankfurt"
+        ZONE="europe-west3-a"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      sydney|australia-southeast1)
+        INSTANCE_NAME="gc-exit-sydney"
+        ZONE="australia-southeast1-a"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      *)
+        echo "Unknown exit-node profile: $PROFILE (use a built-in profile or pass --zone=<gcp-zone>)." >&2
+        usage >&2
+        exit 1
+        ;;
+    esac
+  fi
+
+  if [[ -n "$CUSTOM_NAME" ]]; then
+    INSTANCE_NAME="$(normalize_name_slug "$CUSTOM_NAME")"
+  fi
 
   if [[ "$USE_SPOT" -eq 1 ]]; then
     PROVISIONING_MODEL="SPOT"
@@ -285,8 +404,9 @@ EOF
   if [[ "$ON_DEMAND" -eq 1 ]]; then
     cat <<EOF
 
-Cost reminder — $INSTANCE_NAME is an on-demand regional node; stop it when idle:
+Cost reminder — $INSTANCE_NAME is an on-demand regional node; stop or delete it when done:
   gsky exit-node stop $INSTANCE_NAME
+  gsky exit-node delete $INSTANCE_NAME
 EOF
   fi
 }
@@ -329,8 +449,9 @@ EOF
       echo "  https://login.tailscale.com/admin/machines"
       if [[ "$ON_DEMAND" -eq 1 ]]; then
         echo ""
-        echo "Cost reminder — $INSTANCE_NAME is an on-demand regional node; stop it when idle:"
+        echo "Cost reminder — $INSTANCE_NAME is an on-demand regional node; stop or delete it when done:"
         echo "  gsky exit-node stop $INSTANCE_NAME"
+        echo "  gsky exit-node delete $INSTANCE_NAME"
       fi
       return 0
     fi

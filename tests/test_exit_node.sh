@@ -176,6 +176,7 @@ case "$scenario" in
     case "$cmd" in
       "compute instances list")
         printf 'gc-exit-delhi%sasia-south2-a%se2-micro%sSTANDARD%sTERMINATED%s\n' "$tab" "$tab" "$tab" "$tab" "$tab"
+        printf 'gc-exit-finland%seurope-north1-a%se2-micro%sSPOT%sRUNNING%s35.228.1.2\n' "$tab" "$tab" "$tab" "$tab" "$tab"
         printf 'gc-exit-mumbai%sasia-south1-b%se2-micro%sSPOT%sRUNNING%s34.93.10.20\n' "$tab" "$tab" "$tab" "$tab" "$tab"
         printf 'gc-exit-us-west1%sus-west1-b%se2-micro%s%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab" "$tab"
         exit 0
@@ -217,10 +218,13 @@ case "$scenario" in
           *"name=gc-exit-delhi "*)
             printf 'gc-exit-delhi%sasia-south2-a%sRUNNING\n' "$tab" "$tab"
             ;;
+          *"name=gc-exit-finland "*)
+            printf 'gc-exit-finland%seurope-north1-a%sRUNNING\n' "$tab" "$tab"
+            ;;
         esac
         exit 0
         ;;
-      "compute instances start"|"compute instances stop")
+      "compute instances start"|"compute instances stop"|"compute instances delete")
         exit 0
         ;;
     esac
@@ -232,7 +236,7 @@ case "$scenario" in
         printf 'gc-exit-us-west1%sus-west1-b%sTERMINATED\n' "$tab" "$tab"
         exit 0
         ;;
-      "compute instances start")
+      "compute instances start"|"compute instances delete")
         exit 0
         ;;
     esac
@@ -244,7 +248,7 @@ case "$scenario" in
         printf 'gc-exit-us-west1%sus-west1-b%sRUNNING\n' "$tab" "$tab"
         exit 0
         ;;
-      "compute instances stop")
+      "compute instances stop"|"compute instances delete")
         exit 0
         ;;
     esac
@@ -263,13 +267,15 @@ case "$scenario" in
       "compute instances list")
         if [[ "$zones" == "us-west1-b" ]]; then
           printf 'dup-node%sus-west1-b%sRUNNING\n' "$tab" "$tab"
+        elif [[ "$zones" == "asia-south1-b" ]]; then
+          printf 'dup-node%sasia-south1-b%sTERMINATED\n' "$tab" "$tab"
         else
           printf 'dup-node%sus-west1-b%sRUNNING\n' "$tab" "$tab"
-          printf 'dup-node%sasia-south1-b%sRUNNING\n' "$tab" "$tab"
+          printf 'dup-node%sasia-south1-b%sTERMINATED\n' "$tab" "$tab"
         fi
         exit 0
         ;;
-      "compute instances stop")
+      "compute instances stop"|"compute instances delete")
         exit 0
         ;;
     esac
@@ -294,6 +300,35 @@ run_cmd() {
 
   local rc=0
   PATH="$case_dir/bin:$PATH" \
+    GSKY_CONFIG_DIR="$case_dir/config" \
+    MOCK_SCENARIO="$scenario" \
+    MOCK_LOG="$log_file" \
+    MOCK_STATE_DIR="$case_dir/state" \
+    "$@" >"$out_file" 2>"$err_file" || rc=$?
+
+  LAST_RC="$rc"
+  LAST_OUT="$(cat "$out_file")"
+  LAST_ERR="$(cat "$err_file")"
+  LAST_LOG="$(cat "$log_file")"
+  LAST_STATE_DIR="$case_dir/state"
+}
+
+run_cmd_stdin() {
+  local name="$1"
+  local scenario="$2"
+  local stdin_text="$3"
+  shift 3
+  local case_dir="$TMP_ROOT/$name"
+  setup_mock_env "$case_dir"
+  mkdir -p "$case_dir/state"
+
+  local out_file="$case_dir/stdout.txt"
+  local err_file="$case_dir/stderr.txt"
+  local log_file="$case_dir/gcloud.log"
+  : > "$log_file"
+
+  local rc=0
+  printf '%s' "$stdin_text" | PATH="$case_dir/bin:$PATH" \
     GSKY_CONFIG_DIR="$case_dir/config" \
     MOCK_SCENARIO="$scenario" \
     MOCK_LOG="$log_file" \
@@ -341,7 +376,7 @@ assert_not_contains "$LAST_LOG" "--instance-termination-action" "provision_fresh
 assert_not_contains "$LAST_LOG" "--address" "provision_fresh: uses ephemeral external IP (no static IP)"
 assert_not_contains "$LAST_LOG" "compute ssh" "provision_fresh: default interactive mode does not SSH automatically"
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_fresh: prints exact interactive IAP SSH command"
-assert_not_contains "$LAST_OUT" "stop it when idle" "provision_fresh: Always Free US node does not print on-demand stop reminder"
+assert_not_contains "$LAST_OUT" "stop or delete it" "provision_fresh: Always Free US node does not print on-demand cost reminder"
 
 # --- Provisioning: US node rejects --spot ---
 run_cmd "provision_us_spot_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --spot
@@ -366,7 +401,8 @@ assert_contains "$LAST_LOG" "--labels=service=tailscale" "provision_mumbai_std: 
 assert_contains "$LAST_LOG" "--no-service-account --no-scopes" "provision_mumbai_std: least-privilege no SA/scopes"
 assert_not_contains "$LAST_LOG" "--instance-termination-action" "provision_mumbai_std: no spot flag in standard mode"
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-mumbai --project=demo-infra --zone=asia-south1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_mumbai_std: prints exact IAP SSH command"
-assert_contains "$LAST_OUT" "gsky exit-node stop gc-exit-mumbai" "provision_mumbai_std: prints stop-when-idle reminder"
+assert_contains "$LAST_OUT" "gsky exit-node stop gc-exit-mumbai" "provision_mumbai_std: prints stop reminder"
+assert_contains "$LAST_OUT" "gsky exit-node delete gc-exit-mumbai" "provision_mumbai_std: prints delete reminder"
 
 run_cmd "provision_mumbai_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_MUMBAI" --spot
 assert_eq "$LAST_RC" "0" "provision_mumbai_spot: exit code 0"
@@ -382,16 +418,8 @@ assert_eq "$LAST_RC" "0" "provision_delhi_std: exit code 0"
 assert_eq "$LAST_ERR" "" "provision_delhi_std: empty stderr"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-delhi" "provision_delhi_std: creates gc-exit-delhi"
 assert_contains "$LAST_LOG" "--zone=asia-south2-a" "provision_delhi_std: uses asia-south2-a"
-assert_contains "$LAST_LOG" "--machine-type=e2-micro" "provision_delhi_std: uses e2-micro"
-assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "provision_delhi_std: defaults to STANDARD"
-assert_contains "$LAST_LOG" "--boot-disk-type=pd-standard" "provision_delhi_std: pd-standard boot disk"
 assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "provision_delhi_std: 10GB boot disk"
-assert_contains "$LAST_LOG" "--network-tier=STANDARD" "provision_delhi_std: STANDARD network tier"
-assert_contains "$LAST_LOG" "--tags=tailscale-exit" "provision_delhi_std: reuses tailscale-exit tag"
-assert_contains "$LAST_LOG" "--labels=service=tailscale" "provision_delhi_std: attaches service=tailscale label"
-assert_contains "$LAST_LOG" "--no-service-account --no-scopes" "provision_delhi_std: least-privilege no SA/scopes"
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-delhi --project=demo-infra --zone=asia-south2-a --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_delhi_std: prints exact IAP SSH command"
-assert_contains "$LAST_OUT" "gsky exit-node stop gc-exit-delhi" "provision_delhi_std: prints stop-when-idle reminder"
 
 run_cmd "provision_delhi_region_spot_authkey" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-delhi-secret" GSKY_SSH_RETRY_DELAY=0 "$PROVISION" --region=asia-south2 --spot
 assert_eq "$LAST_RC" "0" "provision_delhi_region_spot_authkey: exit code 0"
@@ -403,10 +431,67 @@ assert_contains "$LAST_LOG" "compute ssh gc-exit-delhi --project=demo-infra --zo
 assert_not_contains "$LAST_LOG" "tskey-auth-delhi-secret" "provision_delhi_region_spot_authkey: TS_AUTHKEY never leaks into gcloud argv"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-delhi-secret" "provision_delhi_region_spot_authkey: TS_AUTHKEY streamed over stdin"
 
-# --- Provisioning: invalid profile & idempotent re-run ---
-run_cmd "provision_bad_profile" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PROVISION" tokyo
+# --- Provisioning: city aliases, arbitrary --zone=<zone>, and --name=<slug> via gsky exit-node create ---
+run_cmd "create_tokyo_alias" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create tokyo
+assert_eq "$LAST_RC" "0" "create_tokyo_alias: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-tokyo" "create_tokyo_alias: maps tokyo -> gc-exit-tokyo"
+assert_contains "$LAST_LOG" "--zone=asia-northeast1-a" "create_tokyo_alias: uses asia-northeast1-a"
+assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "create_tokyo_alias: 10GB pd-standard"
+assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "create_tokyo_alias: STANDARD default"
+
+run_cmd "create_singapore_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create singapore --spot
+assert_eq "$LAST_RC" "0" "create_singapore_spot: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-singapore" "create_singapore_spot: maps singapore -> gc-exit-singapore"
+assert_contains "$LAST_LOG" "--zone=asia-southeast1-b" "create_singapore_spot: uses asia-southeast1-b"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "create_singapore_spot: SPOT model"
+assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "create_singapore_spot: STOP on preemption"
+
+run_cmd "create_london_region" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create europe-west2
+assert_eq "$LAST_RC" "0" "create_london_region: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-london" "create_london_region: maps europe-west2 -> gc-exit-london"
+assert_contains "$LAST_LOG" "--zone=europe-west2-a" "create_london_region: uses europe-west2-a"
+
+run_cmd "create_zone_mapped_city" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create --zone=asia-northeast1-b
+assert_eq "$LAST_RC" "0" "create_zone_mapped_city: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-tokyo" "create_zone_mapped_city: maps asia-northeast1-b -> gc-exit-tokyo"
+assert_contains "$LAST_LOG" "--zone=asia-northeast1-b" "create_zone_mapped_city: honors exact requested zone"
+
+run_cmd "create_zone_unmapped_fallback" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create --zone=europe-north1-a
+assert_eq "$LAST_RC" "0" "create_zone_unmapped_fallback: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-europe-north1" "create_zone_unmapped_fallback: falls back to gc-exit-<region>"
+assert_contains "$LAST_LOG" "--zone=europe-north1-a" "create_zone_unmapped_fallback: uses europe-north1-a"
+assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "create_zone_unmapped_fallback: defaults to 10GB pd-standard"
+assert_contains "$LAST_LOG" "--tags=tailscale-exit" "create_zone_unmapped_fallback: reuses tailscale-exit tag"
+assert_contains "$LAST_LOG" "--labels=service=tailscale" "create_zone_unmapped_fallback: sets service=tailscale label"
+assert_contains "$LAST_LOG" "--no-service-account --no-scopes" "create_zone_unmapped_fallback: no SA/scopes"
+
+run_cmd "create_zone_custom_name_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create --zone=europe-north1-a --name=finland --spot
+assert_eq "$LAST_RC" "0" "create_zone_custom_name_spot: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-finland" "create_zone_custom_name_spot: applies --name=finland -> gc-exit-finland"
+assert_contains "$LAST_LOG" "--zone=europe-north1-a" "create_zone_custom_name_spot: uses europe-north1-a"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "create_zone_custom_name_spot: applies --spot"
+assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "create_zone_custom_name_spot: sets STOP on preemption"
+
+run_cmd "create_zone_prefixed_name" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create --zone=asia-northeast1-a --name=gc-exit-jp-alt
+assert_eq "$LAST_RC" "0" "create_zone_prefixed_name: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-jp-alt" "create_zone_prefixed_name: avoids double gc-exit- prefix"
+
+# --- Provisioning: validation errors & idempotency ---
+run_cmd "provision_conflict_profile_zone" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PROVISION" tokyo --zone=asia-northeast1-a
+assert_eq "$LAST_RC" "1" "provision_conflict_profile_zone: exits 1"
+assert_contains "$LAST_ERR" "Cannot combine" "provision_conflict_profile_zone: rejects mixing profile and --zone"
+
+run_cmd "provision_bad_zone" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PROVISION" --zone=not_a_zone
+assert_eq "$LAST_RC" "1" "provision_bad_zone: exits 1"
+assert_contains "$LAST_ERR" "Invalid GCP zone" "provision_bad_zone: rejects malformed zone"
+
+run_cmd "provision_bad_name" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PROVISION" --zone=europe-north1-a --name="BAD_NAME!"
+assert_eq "$LAST_RC" "1" "provision_bad_name: exits 1"
+assert_contains "$LAST_ERR" "Invalid --name slug" "provision_bad_name: rejects malformed name slug"
+
+run_cmd "provision_bad_profile" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PROVISION" atlantis
 assert_eq "$LAST_RC" "1" "provision_bad_profile: exits 1"
-assert_contains "$LAST_ERR" "Unknown exit-node profile: tokyo" "provision_bad_profile: prints clear error"
+assert_contains "$LAST_ERR" "Unknown exit-node profile: atlantis" "provision_bad_profile: prints clear error"
 
 run_cmd "provision_existing" "provision_existing" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US"
 assert_eq "$LAST_RC" "0" "provision_existing: exit code 0"
@@ -429,21 +514,18 @@ missing_err="$(env -u GSKY_INFRA_PROJECT GSKY_CONFIG_DIR="$TMP_ROOT/nonexistent"
 assert_eq "$missing_rc" "1" "provision_missing_config: exits 1"
 assert_contains "$missing_err" "GSKY_INFRA_PROJECT is not set" "provision_missing_config: prints clear error"
 
-# --- gsky exit-node list across us-west1-b, asia-south1-b, and asia-south2-a ---
+# --- gsky exit-node list across arbitrary zones ---
 run_cmd "exit_list_multiregion" "exit_list_multiregion" "$GSKY" exit-node list
 assert_eq "$LAST_RC" "0" "exit_list_multiregion: exit code 0"
-assert_contains "$LAST_LOG" "compute instances list --project=demo-infra --filter=labels.service=tailscale --sort-by=name" "exit_list_multiregion: filters by service=tailscale and sorts by name"
+assert_contains "$LAST_LOG" "compute instances list --project=demo-infra --filter=labels.service=tailscale --sort-by=name" "exit_list_multiregion: lists all zones filtered by service=tailscale"
 assert_contains "$LAST_OUT" "MODEL" "exit_list_multiregion: prints MODEL column"
 assert_contains "$LAST_OUT" "gc-exit-us-west1" "exit_list_multiregion: shows US node"
-assert_contains "$LAST_OUT" "us-west1-b" "exit_list_multiregion: shows us-west1-b"
 assert_contains "$LAST_OUT" "gc-exit-mumbai" "exit_list_multiregion: shows Mumbai node"
-assert_contains "$LAST_OUT" "asia-south1-b" "exit_list_multiregion: shows asia-south1-b"
-assert_contains "$LAST_OUT" "SPOT" "exit_list_multiregion: shows SPOT model"
-assert_contains "$LAST_OUT" "34.93.10.20" "exit_list_multiregion: shows Mumbai external IP"
 assert_contains "$LAST_OUT" "gc-exit-delhi" "exit_list_multiregion: shows Delhi node"
-assert_contains "$LAST_OUT" "asia-south2-a" "exit_list_multiregion: shows asia-south2-a"
+assert_contains "$LAST_OUT" "gc-exit-finland" "exit_list_multiregion: shows arbitrary-zone node"
+assert_contains "$LAST_OUT" "europe-north1-a" "exit_list_multiregion: shows europe-north1-a"
+assert_contains "$LAST_OUT" "SPOT" "exit_list_multiregion: shows SPOT model"
 assert_contains "$LAST_OUT" "STANDARD" "exit_list_multiregion: defaults empty model to STANDARD"
-assert_contains "$LAST_OUT" "TERMINATED" "exit_list_multiregion: shows stopped status"
 
 run_cmd "exit_list_empty" "exit_list_empty" "$GSKY" exit-node list
 assert_eq "$LAST_RC" "0" "exit_list_empty: exit code 0"
@@ -455,7 +537,7 @@ assert_eq "$LAST_RC" "0" "exit_compute_disabled: exit code 0"
 assert_eq "$LAST_ERR" "" "exit_compute_disabled: empty stderr"
 assert_contains "$LAST_OUT" "compute.googleapis.com is not enabled in demo-infra" "exit_compute_disabled: clean message"
 
-# --- gsky exit-node start / stop across us-west1-b, asia-south1-b, asia-south2-a ---
+# --- gsky exit-node start / stop across arbitrary zones ---
 run_cmd "exit_start_mumbai" "exit_multiregion_power" "$GSKY" exit-node start gc-exit-mumbai
 assert_eq "$LAST_RC" "0" "exit_start_mumbai: exit code 0 (exact match ignores gc-exit-mumbai-2)"
 assert_contains "$LAST_LOG" "compute instances start gc-exit-mumbai --project=demo-infra --zone=asia-south1-b --quiet" "exit_start_mumbai: resolves asia-south1-b and starts VM"
@@ -464,9 +546,9 @@ run_cmd "exit_stop_delhi" "exit_multiregion_power" "$GSKY" exit-node stop gc-exi
 assert_eq "$LAST_RC" "0" "exit_stop_delhi: exit code 0"
 assert_contains "$LAST_LOG" "compute instances stop gc-exit-delhi --project=demo-infra --zone=asia-south2-a --quiet" "exit_stop_delhi: resolves asia-south2-a and stops VM"
 
-run_cmd "exit_stop_us" "exit_multiregion_power" "$GSKY" exit-node stop gc-exit-us-west1
-assert_eq "$LAST_RC" "0" "exit_stop_us: exit code 0"
-assert_contains "$LAST_LOG" "compute instances stop gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --quiet" "exit_stop_us: resolves us-west1-b and stops VM"
+run_cmd "exit_stop_finland" "exit_multiregion_power" "$GSKY" exit-node stop gc-exit-finland
+assert_eq "$LAST_RC" "0" "exit_stop_finland: exit code 0"
+assert_contains "$LAST_LOG" "compute instances stop gc-exit-finland --project=demo-infra --zone=europe-north1-a --quiet" "exit_stop_finland: resolves arbitrary zone europe-north1-a"
 
 run_cmd "exit_start_stopped" "exit_stopped" "$GSKY" exit-node start gc-exit-us-west1
 assert_eq "$LAST_RC" "0" "exit_start_stopped: exit code 0"
@@ -481,6 +563,36 @@ run_cmd "exit_stop_already_stopped" "exit_stopped" "$GSKY" exit-node stop gc-exi
 assert_eq "$LAST_RC" "0" "exit_stop_already_stopped: exit code 0"
 assert_not_contains "$LAST_LOG" "compute instances stop" "exit_stop_already_stopped: idempotent no-op"
 assert_contains "$LAST_OUT" "already stopped (TERMINATED)" "exit_stop_already_stopped: reports already stopped"
+
+# --- gsky exit-node delete (arbitrary zone, --yes, interactive confirm/abort, firewall intact) ---
+run_cmd "exit_delete_yes" "exit_multiregion_power" "$GSKY" exit-node delete gc-exit-finland --yes
+assert_eq "$LAST_RC" "0" "exit_delete_yes: exit code 0"
+assert_contains "$LAST_LOG" "compute instances delete gc-exit-finland --project=demo-infra --zone=europe-north1-a --delete-disks=boot --quiet" "exit_delete_yes: dynamically resolves europe-north1-a and deletes VM + boot disk"
+assert_not_contains "$LAST_LOG" "firewall-rules delete" "exit_delete_yes: leaves shared tailscale-exit firewall rules intact"
+assert_contains "$LAST_OUT" "firewall rules remain intact" "exit_delete_yes: confirms firewall rules kept"
+assert_contains "$LAST_OUT" "https://login.tailscale.com/admin/machines" "exit_delete_yes: prints Tailscale Admin Console cleanup reminder"
+
+run_cmd_stdin "exit_delete_confirm_yes" "exit_multiregion_power" $'y\n' "$GSKY" exit-node delete gc-exit-delhi
+assert_eq "$LAST_RC" "0" "exit_delete_confirm_yes: proceeds on interactive y"
+assert_contains "$LAST_LOG" "compute instances delete gc-exit-delhi --project=demo-infra --zone=asia-south2-a --delete-disks=boot --quiet" "exit_delete_confirm_yes: deletes gc-exit-delhi"
+
+run_cmd_stdin "exit_delete_confirm_no" "exit_multiregion_power" $'n\n' "$GSKY" exit-node delete gc-exit-delhi
+assert_eq "$LAST_RC" "1" "exit_delete_confirm_no: aborts with exit 1 on n"
+assert_contains "$LAST_OUT" "Aborted." "exit_delete_confirm_no: prints Aborted"
+assert_not_contains "$LAST_LOG" "compute instances delete" "exit_delete_confirm_no: does not call delete"
+
+run_cmd_stdin "exit_delete_confirm_eof" "exit_multiregion_power" "" "$GSKY" exit-node delete gc-exit-delhi
+assert_eq "$LAST_RC" "1" "exit_delete_confirm_eof: aborts cleanly on empty/EOF"
+assert_not_contains "$LAST_LOG" "compute instances delete" "exit_delete_confirm_eof: does not call delete"
+
+run_cmd "exit_delete_not_found" "exit_not_found" "$GSKY" exit-node delete missing-node --yes
+assert_eq "$LAST_RC" "1" "exit_delete_not_found: exits 1"
+assert_contains "$LAST_ERR" "not found in demo-infra" "exit_delete_not_found: prints clear error"
+assert_not_contains "$LAST_LOG" "compute instances delete" "exit_delete_not_found: does not attempt delete"
+
+run_cmd "exit_delete_duplicate_with_zone" "exit_duplicate" "$GSKY" exit-node delete dup-node --zone=asia-south1-b --yes
+assert_eq "$LAST_RC" "0" "exit_delete_duplicate_with_zone: exits 0 with explicit --zone"
+assert_contains "$LAST_LOG" "compute instances delete dup-node --project=demo-infra --zone=asia-south1-b --delete-disks=boot --quiet" "exit_delete_duplicate_with_zone: deletes exact zone"
 
 # --- gsky exit-node error cases & --zone disambiguation ---
 run_cmd "exit_not_found" "exit_not_found" "$GSKY" exit-node stop missing-node

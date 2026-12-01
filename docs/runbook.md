@@ -43,27 +43,29 @@ gsky relink
 # Redeploy platform/stop-billing after editing main.py
 gsky deploy-killswitch
 
-# Manage Tailscale exit nodes in *-infra (across US, Mumbai, and Delhi)
+# Manage Tailscale exit nodes in *-infra (across any GCP zone)
 gsky exit-node list
+gsky exit-node create mumbai                    # or: delhi, tokyo, singapore, london, --zone=<gcp-zone> [--name=SLUG] [--spot]
 gsky exit-node start gc-exit-mumbai
 gsky exit-node stop gc-exit-mumbai
-gsky exit-node start gc-exit-delhi
-gsky exit-node stop gc-exit-delhi
+gsky exit-node delete gc-exit-tokyo --yes       # deletes VM + boot disk; keeps tailscale-exit firewall rules
 ```
 
-## Tailscale Exit Nodes (Always Free US + On-Demand India)
+## Tailscale Exit Nodes (Always Free US + On-Demand / Ephemeral Regions)
 
 All nodes share the `tailscale-exit` firewall rules (UDP `41641`, IAP-only TCP `22`, deny public SSH), `service=tailscale` label, `--no-service-account --no-scopes`, `STANDARD` network tier, and ephemeral external IP:
 
 ```bash
 # Always Free US node (e2-micro, us-west1-b, 30GB pd-standard, STANDARD)
-./infra/tailscale/provision-us-west1.sh
+gsky exit-node create us-west1
 
-# On-demand India nodes (e2-micro, 10GB pd-standard; add --spot for Spot VM pricing)
-./infra/tailscale/provision-mumbai.sh            # asia-south1-b (or --spot)
-./infra/tailscale/provision-delhi.sh             # asia-south2-a (or --spot)
+# On-demand regional nodes (e2-micro, 10GB pd-standard; add --spot for Spot VM pricing)
+gsky exit-node create mumbai                    # asia-south1-b (or --spot)
+gsky exit-node create delhi                     # asia-south2-a (or --spot)
+gsky exit-node create tokyo --spot              # asia-northeast1-a -> gc-exit-tokyo
+gsky exit-node create --zone=europe-north1-a --name=finland --spot
 
-# Default interactive enrollment over IAP SSH (printed by the provisioning script)
+# Default interactive enrollment over IAP SSH (printed by create)
 gcloud compute ssh <instance-name> \
   --project=<infra-project> \
   --zone=<zone> \
@@ -71,10 +73,13 @@ gcloud compute ssh <instance-name> \
   --command="sudo tailscale up --advertise-exit-node"
 
 # Optional automated enrollment (never persist TS_AUTHKEY in git or config.env)
-TS_AUTHKEY="tskey-auth-..." ./infra/tailscale/provision-mumbai.sh --spot
+TS_AUTHKEY="tskey-auth-..." gsky exit-node create tokyo --spot
+
+# Tear down an ephemeral node completely (VM + boot disk; keeps shared firewall rules)
+gsky exit-node delete gc-exit-tokyo
 ```
 
-Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`), and keep `gc-exit-mumbai` / `gc-exit-delhi` stopped (`gsky exit-node stop <name>`) when not in use.
+Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`), keep on-demand nodes stopped (`gsky exit-node stop <name>`) or deleted (`gsky exit-node delete <name>`) when idle, and remove deleted non-ephemeral nodes from the Tailscale Admin Console.
 
 ## Console & Credits Portals
 
