@@ -126,6 +126,21 @@ gsky lab-bucket clean vision                    # empty objects, keep bucket
 gsky lab-bucket delete vision --yes             # remove bucket and all objects
 ```
 
+## Local Dev Tooling & ADC (`*-lab`)
+
+Anchor local Application Default Credentials (`~/.config/gcloud/application_default_credentials.json`) to `*-lab` so global workstation SDK/MCP tooling (such as the Google Cloud Developer Knowledge MCP server) keeps blast radius isolated from `*-infra`, `*-ai`, and `*-apps`:
+
+```bash
+# One-time browser sign-in creating local ADC anchored to *-lab
+gcloud auth application-default login --project=<lab-project>
+
+# Enable the free Developer Knowledge API on *-lab (required by the MCP server)
+gcloud services enable developerknowledge.googleapis.com --project=<lab-project>
+
+# Switch ADC quota project later without re-authenticating (e.g. if *-lab is recreated)
+gcloud auth application-default set-quota-project <lab-project>
+```
+
 ## Console & Credits Portals
 
 - **Cloud Billing Console:** `https://console.cloud.google.com/billing`
