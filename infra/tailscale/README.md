@@ -12,6 +12,7 @@ Account-agnostic provisioning scripts for personal Tailscale exit nodes in `GSKY
 | `mumbai` (`asia-south1`) | `gc-exit-mumbai` | `asia-south1-b` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop/delete when idle) |
 | `delhi` (`asia-south2`) | `gc-exit-delhi` | `asia-south2-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop/delete when idle) |
 | `singapore` (`sg`, `asia-southeast1`) | `gc-exit-singapore` | `asia-southeast1-b` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
+| `bangkok` (`bkk`, `asia-southeast3`) | `gc-exit-bangkok` | `asia-southeast3-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
 | `tokyo` (`asia-northeast1`) | `gc-exit-tokyo` | `asia-northeast1-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
 | `london` (`europe-west2`) | `gc-exit-london` | `europe-west2-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
 | `frankfurt` (`europe-west3`) | `gc-exit-frankfurt` | `europe-west3-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
@@ -69,8 +70,8 @@ TS_AUTHKEY="tskey-auth-..." gsky exit-node create tokyo --spot
 gsky exit-node list
 gsky exit-node start gc-exit-mumbai
 gsky exit-node stop gc-exit-mumbai
-gsky exit-node delete gc-exit-tokyo          # prompts for confirmation
-gsky exit-node delete gc-exit-tokyo --yes    # non-interactive; deletes VM + boot disk, keeps firewall rules
+gsky exit-node delete gc-exit-bangkok          # prompts for confirmation; runs best-effort tailscale logout if RUNNING
+gsky exit-node delete gc-exit-bangkok --yes    # non-interactive; deletes VM + boot disk, keeps firewall rules
 ```
 
-If you delete a node that was not enrolled with an ephemeral Tailscale auth key, also remove it from the [Tailscale Admin Console](https://login.tailscale.com/admin/machines).
+When deleting a `RUNNING` node, `gsky exit-node delete` automatically attempts a best-effort `sudo tailscale logout` over IAP SSH before destroying the VM so ephemeral nodes disappear from Tailscale right away. If the VM was already stopped or SSH logout fails, remove any leftover non-ephemeral entry in the [Tailscale Admin Console](https://login.tailscale.com/admin/machines).

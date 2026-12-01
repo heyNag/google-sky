@@ -806,6 +806,21 @@ cmd_exit_node_delete() {
     esac
   fi
 
+  local logged_out=0
+  if [[ "$status" == "RUNNING" ]]; then
+    echo "Attempting best-effort Tailscale logout on '$name' ($zone) over IAP SSH..."
+    if gcloud compute ssh "$name" \
+      --project="$GSKY_INFRA_PROJECT" \
+      --zone="$zone" \
+      --tunnel-through-iap \
+      --quiet \
+      --command="sudo tailscale logout || true" </dev/null; then
+      logged_out=1
+    else
+      echo "Warning: best-effort Tailscale logout failed; proceeding with VM deletion." >&2
+    fi
+  fi
+
   echo "Deleting exit node '$name' and its boot disk in $GSKY_INFRA_PROJECT ($zone)..."
   gcloud compute instances delete "$name" \
     --project="$GSKY_INFRA_PROJECT" \
@@ -814,8 +829,13 @@ cmd_exit_node_delete() {
     --quiet
 
   echo "Deleted '$name' ($zone) and its boot disk. Shared 'tailscale-exit' firewall rules remain intact."
-  echo "Reminder: if you did not use an ephemeral Tailscale auth key, remove '$name' from the Tailscale Admin Console:"
-  echo "  https://login.tailscale.com/admin/machines"
+  if [[ "$logged_out" -eq 1 ]]; then
+    echo "Tailscale logout attempted before deletion; verify removal if needed at:"
+    echo "  https://login.tailscale.com/admin/machines"
+  else
+    echo "Reminder: if you did not use an ephemeral Tailscale auth key, remove '$name' from the Tailscale Admin Console:"
+    echo "  https://login.tailscale.com/admin/machines"
+  fi
 }
 
 cmd_exit_node() {

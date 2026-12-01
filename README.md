@@ -73,7 +73,15 @@ google-sky/
    ./cli/gsky budget 900
    ```
 
-4. When you're ready to add `gsky` to your `PATH` (after dotfiles setup):
+4. Provision or manage Tailscale exit nodes across any GCP region (Always Free `us-west1`, city aliases like `mumbai`, `delhi`, `bangkok`, `singapore`, `tokyo`, `london`, or any `--zone=<gcp-zone>`):
+
+   ```bash
+   ./cli/gsky exit-node list
+   ./cli/gsky exit-node create bangkok --spot
+   ./cli/gsky exit-node delete gc-exit-bangkok   # runs best-effort tailscale logout if RUNNING
+   ```
+
+5. When you're ready to add `gsky` to your `PATH` (after dotfiles setup):
 
    ```bash
    make install

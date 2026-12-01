@@ -40,6 +40,7 @@ Built-in Profiles & City Aliases:
   mumbai    (alias: asia-south1)          gc-exit-mumbai     asia-south1-b           10GB pd-standard  On-demand (optional --spot)
   delhi     (alias: asia-south2)          gc-exit-delhi      asia-south2-a           10GB pd-standard  On-demand (optional --spot)
   singapore (alias: sg, asia-southeast1)  gc-exit-singapore  asia-southeast1-b       10GB pd-standard  On-demand (optional --spot)
+  bangkok   (alias: bkk, asia-southeast3) gc-exit-bangkok    asia-southeast3-a       10GB pd-standard  On-demand (optional --spot)
   tokyo     (alias: asia-northeast1)      gc-exit-tokyo      asia-northeast1-a       10GB pd-standard  On-demand (optional --spot)
   london    (alias: europe-west2)         gc-exit-london     europe-west2-a          10GB pd-standard  On-demand (optional --spot)
   frankfurt (alias: europe-west3)         gc-exit-frankfurt  europe-west3-a          10GB pd-standard  On-demand (optional --spot)
@@ -83,6 +84,7 @@ region_to_slug() {
     asia-south1) printf '%s' "mumbai" ;;
     asia-south2) printf '%s' "delhi" ;;
     asia-southeast1) printf '%s' "singapore" ;;
+    asia-southeast3) printf '%s' "bangkok" ;;
     asia-northeast1) printf '%s' "tokyo" ;;
     europe-west2) printf '%s' "london" ;;
     europe-west3) printf '%s' "frankfurt" ;;
@@ -216,6 +218,12 @@ parse_args() {
       singapore|sg|asia-southeast1)
         INSTANCE_NAME="gc-exit-singapore"
         ZONE="asia-southeast1-b"
+        BOOT_DISK_SIZE="10GB"
+        ON_DEMAND=1
+        ;;
+      bangkok|bkk|asia-southeast3)
+        INSTANCE_NAME="gc-exit-bangkok"
+        ZONE="asia-southeast3-a"
         BOOT_DISK_SIZE="10GB"
         ON_DEMAND=1
         ;;

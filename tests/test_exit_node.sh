@@ -224,7 +224,23 @@ case "$scenario" in
         esac
         exit 0
         ;;
-      "compute instances start"|"compute instances stop"|"compute instances delete")
+      "compute instances start"|"compute instances stop"|"compute instances delete"|"compute ssh "*)
+        exit 0
+        ;;
+    esac
+    ;;
+
+  exit_delete_ssh_fail)
+    case "$cmd" in
+      "compute instances list")
+        printf 'gc-exit-bangkok%sasia-southeast3-a%sRUNNING\n' "$tab" "$tab"
+        exit 0
+        ;;
+      "compute ssh "*)
+        echo "ERROR: (gcloud.compute.ssh) Connection refused" >&2
+        exit 255
+        ;;
+      "compute instances delete")
         exit 0
         ;;
     esac
@@ -446,6 +462,25 @@ assert_contains "$LAST_LOG" "--zone=asia-southeast1-b" "create_singapore_spot: u
 assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "create_singapore_spot: SPOT model"
 assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "create_singapore_spot: STOP on preemption"
 
+run_cmd "create_bangkok_alias" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create bangkok
+assert_eq "$LAST_RC" "0" "create_bangkok_alias: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "create_bangkok_alias: maps bangkok -> gc-exit-bangkok"
+assert_contains "$LAST_LOG" "--zone=asia-southeast3-a" "create_bangkok_alias: uses asia-southeast3-a"
+assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "create_bangkok_alias: 10GB pd-standard"
+assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "create_bangkok_alias: STANDARD default"
+
+run_cmd "create_bkk_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create bkk --spot
+assert_eq "$LAST_RC" "0" "create_bkk_spot: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "create_bkk_spot: maps bkk -> gc-exit-bangkok"
+assert_contains "$LAST_LOG" "--zone=asia-southeast3-a" "create_bkk_spot: uses asia-southeast3-a"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "create_bkk_spot: SPOT model"
+assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "create_bkk_spot: STOP on preemption"
+
+run_cmd "create_zone_bangkok_mapped" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create --zone=asia-southeast3-b
+assert_eq "$LAST_RC" "0" "create_zone_bangkok_mapped: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "create_zone_bangkok_mapped: maps asia-southeast3-b -> gc-exit-bangkok"
+assert_contains "$LAST_LOG" "--zone=asia-southeast3-b" "create_zone_bangkok_mapped: honors exact requested zone"
+
 run_cmd "create_london_region" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create europe-west2
 assert_eq "$LAST_RC" "0" "create_london_region: exit code 0"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-london" "create_london_region: maps europe-west2 -> gc-exit-london"
@@ -564,25 +599,45 @@ assert_eq "$LAST_RC" "0" "exit_stop_already_stopped: exit code 0"
 assert_not_contains "$LAST_LOG" "compute instances stop" "exit_stop_already_stopped: idempotent no-op"
 assert_contains "$LAST_OUT" "already stopped (TERMINATED)" "exit_stop_already_stopped: reports already stopped"
 
-# --- gsky exit-node delete (arbitrary zone, --yes, interactive confirm/abort, firewall intact) ---
+# --- gsky exit-node delete (arbitrary zone, best-effort logout, --yes, interactive confirm/abort, firewall intact) ---
 run_cmd "exit_delete_yes" "exit_multiregion_power" "$GSKY" exit-node delete gc-exit-finland --yes
 assert_eq "$LAST_RC" "0" "exit_delete_yes: exit code 0"
+assert_contains "$LAST_LOG" "compute ssh gc-exit-finland --project=demo-infra --zone=europe-north1-a --tunnel-through-iap --quiet --command=sudo tailscale logout || true" "exit_delete_yes: runs best-effort tailscale logout over IAP SSH on RUNNING VM"
 assert_contains "$LAST_LOG" "compute instances delete gc-exit-finland --project=demo-infra --zone=europe-north1-a --delete-disks=boot --quiet" "exit_delete_yes: dynamically resolves europe-north1-a and deletes VM + boot disk"
+ssh_line="$(printf '%s\n' "$LAST_LOG" | grep -n '^compute ssh ' | cut -d: -f1)"
+del_line="$(printf '%s\n' "$LAST_LOG" | grep -n '^compute instances delete ' | cut -d: -f1)"
+assert_eq "$((ssh_line < del_line))" "1" "exit_delete_yes: runs tailscale logout before VM deletion"
 assert_not_contains "$LAST_LOG" "firewall-rules delete" "exit_delete_yes: leaves shared tailscale-exit firewall rules intact"
 assert_contains "$LAST_OUT" "firewall rules remain intact" "exit_delete_yes: confirms firewall rules kept"
-assert_contains "$LAST_OUT" "https://login.tailscale.com/admin/machines" "exit_delete_yes: prints Tailscale Admin Console cleanup reminder"
+assert_contains "$LAST_OUT" "https://login.tailscale.com/admin/machines" "exit_delete_yes: prints Tailscale Admin Console URL"
+
+run_cmd "exit_delete_ssh_fail_still_deletes" "exit_delete_ssh_fail" "$GSKY" exit-node delete gc-exit-bangkok --yes
+assert_eq "$LAST_RC" "0" "exit_delete_ssh_fail_still_deletes: ignores SSH failure and exits 0"
+assert_contains "$LAST_LOG" "compute ssh gc-exit-bangkok --project=demo-infra --zone=asia-southeast3-a --tunnel-through-iap --quiet --command=sudo tailscale logout || true" "exit_delete_ssh_fail_still_deletes: attempted best-effort logout"
+assert_contains "$LAST_ERR" "best-effort Tailscale logout failed" "exit_delete_ssh_fail_still_deletes: warns on stderr"
+assert_contains "$LAST_LOG" "compute instances delete gc-exit-bangkok --project=demo-infra --zone=asia-southeast3-a --delete-disks=boot --quiet" "exit_delete_ssh_fail_still_deletes: still deletes VM + boot disk"
+assert_contains "$LAST_OUT" "remove 'gc-exit-bangkok' from the Tailscale Admin Console" "exit_delete_ssh_fail_still_deletes: prints manual Admin Console removal reminder"
+
+run_cmd "exit_delete_stopped_skips_ssh" "exit_stopped" "$GSKY" exit-node delete gc-exit-us-west1 --yes
+assert_eq "$LAST_RC" "0" "exit_delete_stopped_skips_ssh: exit code 0"
+assert_not_contains "$LAST_LOG" "compute ssh" "exit_delete_stopped_skips_ssh: skips SSH logout on TERMINATED VM"
+assert_contains "$LAST_LOG" "compute instances delete gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --delete-disks=boot --quiet" "exit_delete_stopped_skips_ssh: deletes stopped VM + boot disk"
+assert_contains "$LAST_OUT" "remove 'gc-exit-us-west1' from the Tailscale Admin Console" "exit_delete_stopped_skips_ssh: prints manual Admin Console removal reminder"
 
 run_cmd_stdin "exit_delete_confirm_yes" "exit_multiregion_power" $'y\n' "$GSKY" exit-node delete gc-exit-delhi
 assert_eq "$LAST_RC" "0" "exit_delete_confirm_yes: proceeds on interactive y"
+assert_contains "$LAST_LOG" "compute ssh gc-exit-delhi --project=demo-infra --zone=asia-south2-a --tunnel-through-iap --quiet --command=sudo tailscale logout || true" "exit_delete_confirm_yes: attempts logout on RUNNING VM after confirmation"
 assert_contains "$LAST_LOG" "compute instances delete gc-exit-delhi --project=demo-infra --zone=asia-south2-a --delete-disks=boot --quiet" "exit_delete_confirm_yes: deletes gc-exit-delhi"
 
 run_cmd_stdin "exit_delete_confirm_no" "exit_multiregion_power" $'n\n' "$GSKY" exit-node delete gc-exit-delhi
 assert_eq "$LAST_RC" "1" "exit_delete_confirm_no: aborts with exit 1 on n"
 assert_contains "$LAST_OUT" "Aborted." "exit_delete_confirm_no: prints Aborted"
+assert_not_contains "$LAST_LOG" "compute ssh" "exit_delete_confirm_no: does not run logout on abort"
 assert_not_contains "$LAST_LOG" "compute instances delete" "exit_delete_confirm_no: does not call delete"
 
 run_cmd_stdin "exit_delete_confirm_eof" "exit_multiregion_power" "" "$GSKY" exit-node delete gc-exit-delhi
 assert_eq "$LAST_RC" "1" "exit_delete_confirm_eof: aborts cleanly on empty/EOF"
+assert_not_contains "$LAST_LOG" "compute ssh" "exit_delete_confirm_eof: does not run logout on abort"
 assert_not_contains "$LAST_LOG" "compute instances delete" "exit_delete_confirm_eof: does not call delete"
 
 run_cmd "exit_delete_not_found" "exit_not_found" "$GSKY" exit-node delete missing-node --yes
@@ -592,6 +647,7 @@ assert_not_contains "$LAST_LOG" "compute instances delete" "exit_delete_not_foun
 
 run_cmd "exit_delete_duplicate_with_zone" "exit_duplicate" "$GSKY" exit-node delete dup-node --zone=asia-south1-b --yes
 assert_eq "$LAST_RC" "0" "exit_delete_duplicate_with_zone: exits 0 with explicit --zone"
+assert_not_contains "$LAST_LOG" "compute ssh" "exit_delete_duplicate_with_zone: skips SSH on TERMINATED dup-node"
 assert_contains "$LAST_LOG" "compute instances delete dup-node --project=demo-infra --zone=asia-south1-b --delete-disks=boot --quiet" "exit_delete_duplicate_with_zone: deletes exact zone"
 
 # --- gsky exit-node error cases & --zone disambiguation ---

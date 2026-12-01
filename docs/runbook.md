@@ -45,10 +45,10 @@ gsky deploy-killswitch
 
 # Manage Tailscale exit nodes in *-infra (across any GCP zone)
 gsky exit-node list
-gsky exit-node create mumbai                    # or: delhi, tokyo, singapore, london, --zone=<gcp-zone> [--name=SLUG] [--spot]
+gsky exit-node create mumbai                    # or: delhi, bangkok/bkk, singapore, tokyo, london, --zone=<gcp-zone> [--name=SLUG] [--spot]
 gsky exit-node start gc-exit-mumbai
 gsky exit-node stop gc-exit-mumbai
-gsky exit-node delete gc-exit-tokyo --yes       # deletes VM + boot disk; keeps tailscale-exit firewall rules
+gsky exit-node delete gc-exit-bangkok --yes     # best-effort tailscale logout if RUNNING, deletes VM + boot disk, keeps firewall rules
 ```
 
 ## Tailscale Exit Nodes (Always Free US + On-Demand / Ephemeral Regions)
@@ -62,7 +62,7 @@ gsky exit-node create us-west1
 # On-demand regional nodes (e2-micro, 10GB pd-standard; add --spot for Spot VM pricing)
 gsky exit-node create mumbai                    # asia-south1-b (or --spot)
 gsky exit-node create delhi                     # asia-south2-a (or --spot)
-gsky exit-node create tokyo --spot              # asia-northeast1-a -> gc-exit-tokyo
+gsky exit-node create bangkok --spot            # asia-southeast3-a -> gc-exit-bangkok (alias: bkk)
 gsky exit-node create --zone=europe-north1-a --name=finland --spot
 
 # Default interactive enrollment over IAP SSH (printed by create)
@@ -73,13 +73,13 @@ gcloud compute ssh <instance-name> \
   --command="sudo tailscale up --advertise-exit-node"
 
 # Optional automated enrollment (never persist TS_AUTHKEY in git or config.env)
-TS_AUTHKEY="tskey-auth-..." gsky exit-node create tokyo --spot
+TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot
 
-# Tear down an ephemeral node completely (VM + boot disk; keeps shared firewall rules)
-gsky exit-node delete gc-exit-tokyo
+# Tear down an ephemeral node completely (best-effort tailscale logout if RUNNING + VM + boot disk; keeps shared firewall rules)
+gsky exit-node delete gc-exit-bangkok
 ```
 
-Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`), keep on-demand nodes stopped (`gsky exit-node stop <name>`) or deleted (`gsky exit-node delete <name>`) when idle, and remove deleted non-ephemeral nodes from the Tailscale Admin Console.
+Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`), keep on-demand nodes stopped (`gsky exit-node stop <name>`) or deleted (`gsky exit-node delete <name>`) when idle, and verify removal in the Tailscale Admin Console if deleting an already-stopped non-ephemeral node.
 
 ## Console & Credits Portals
 
