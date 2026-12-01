@@ -46,6 +46,7 @@ Usage:
   gsky exit-node start <name>                Start a stopped Tailscale exit-node VM
   gsky exit-node stop <name>                 Stop a running Tailscale exit-node VM
   gsky exit-node delete [name] [--yes]       Delete an exit-node VM and its boot disk (interactive picker if no args in a TTY)
+  gsky lab-bucket <create|list|clean|delete> Manage US Always Free Colab dataset buckets in your lab project
 EOF
 }
 
@@ -1131,6 +1132,15 @@ cmd_exit_node() {
   esac
 }
 
+cmd_lab_bucket() {
+  local helper="$REPO_ROOT/infra/lab/colab-bucket.sh"
+  if [[ ! -x "$helper" ]]; then
+    echo "Missing executable Colab bucket helper: $helper" >&2
+    exit 1
+  fi
+  GSKY_CONFIG_DIR="$CONFIG_DIR" "$helper" "$@"
+}
+
 case "${1:-}" in
   init) shift; cmd_init "$@" ;;
   status) shift; cmd_status "$@" ;;
@@ -1138,6 +1148,7 @@ case "${1:-}" in
   relink) shift; cmd_relink "$@" ;;
   deploy-killswitch) shift; cmd_deploy_killswitch "$@" ;;
   exit-node) shift; cmd_exit_node "$@" ;;
+  lab-bucket) shift; cmd_lab_bucket "$@" ;;
   -h|--help|"") usage ;;
   *) echo "Unknown command: $1" >&2; usage; exit 1 ;;
 esac

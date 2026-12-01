@@ -39,18 +39,22 @@ google-sky/
 ├── Makefile                  # Local validation and optional CLI install
 ├── ROADMAP.md                # Prioritized next milestones for Antigravity
 ├── cli/
-│   └── gsky                  # Account-agnostic CLI (init, status, budget, relink, exit-node)
+│   └── gsky                      # Account-agnostic CLI (init, status, budget, relink, exit-node, lab-bucket)
 ├── docs/
-│   ├── architecture.md       # Design rationale, where to create resources, scaling path
-│   └── runbook.md            # Bookmarks, Pro/Ultra budget commands, recovery steps
+│   ├── architecture.md           # Design rationale, where to create resources, scaling path
+│   └── runbook.md                # Bookmarks, Pro/Ultra budget commands, recovery steps
 ├── infra/
-│   ├── README.md             # Personal GCP infrastructure overview
-│   └── tailscale/            # Region-agnostic Tailscale exit-node provisioners (Always Free US + on-demand/ephemeral)
+│   ├── README.md                 # Personal GCP infrastructure overview
+│   ├── backups/                  # Regional Coldline/Archive backup bucket & lifecycle policy (*-infra)
+│   ├── dns/                      # Public Cloud DNS managed zone provisioner & BIND template (*-infra)
+│   ├── lab/                      # US Always Free Colab dataset/checkpoint bucket helper (*-lab)
+│   └── tailscale/                # Region-agnostic Tailscale exit-node provisioners (*-infra)
 ├── platform/
-│   └── stop-billing/         # Two-tier Gen2 Cloud Run billing kill-switch
+│   └── stop-billing/             # Two-tier Gen2 Cloud Run billing kill-switch
 └── tests/
-    ├── test_exit_node.sh     # Offline mock-gcloud tests for tailscale provisioning & exit-node CLI
-    └── test_gsky_status.sh   # Offline mock-gcloud unit tests for gsky status audit
+    ├── test_exit_node.sh         # Offline mock-gcloud & PTY tests for tailscale provisioning & exit-node CLI
+    ├── test_gsky_status.sh       # Offline mock-gcloud unit tests for gsky status audit
+    └── test_infra_milestones.sh  # Offline mock-gcloud unit tests for DNS, backups, and Colab buckets
 ```
 
 ## Quick Start
@@ -84,7 +88,16 @@ google-sky/
 
    > For non-`e2-micro` nodes (such as Bangkok's `n4-highcpu-2` + `hyperdisk-balanced`), prefer `--spot` and run `gsky exit-node delete` when done. See [`infra/tailscale/README.md`](infra/tailscale/README.md) for the full location & machine/disk table.
 
-5. When you're ready to add `gsky` to your `PATH` (after dotfiles setup):
+5. Provision personal infra (`*-infra`) or disposable US Always Free Colab dataset buckets (`*-lab`):
+
+   ```bash
+   ./infra/dns/provision-zone.sh --domain=example.com
+   ./infra/backups/provision-bucket.sh
+   ./cli/gsky lab-bucket create                  # US Always Free 5 GB bucket in *-lab (soft-delete=0)
+   ./cli/gsky lab-bucket clean                   # wipe objects; or 'lab-bucket delete' to remove bucket
+   ```
+
+6. When you're ready to add `gsky` to your `PATH` (after dotfiles setup):
 
    ```bash
    make install

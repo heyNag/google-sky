@@ -101,6 +101,31 @@ gsky exit-node delete gc-exit-bangkok
 
 Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`). Keep on-demand `e2-micro` nodes stopped (`gsky exit-node stop <name>`) when idle, and **always delete non-`e2-micro` nodes** (like `gc-exit-bangkok`, which uses `n4-highcpu-2` + `hyperdisk-balanced`) when finished so neither compute nor Hyperdisk charges accumulate. Verify removal in the Tailscale Admin Console if deleting an already-stopped non-ephemeral node.
 
+## Cloud DNS & Backups (`*-infra`)
+
+```bash
+# Provision single public Cloud DNS managed zone (label: service=dns) and print NS records
+./infra/dns/provision-zone.sh --domain=example.com
+
+# Provision regional Coldline/Archive backup bucket with lifecycle tiering (label: service=backups)
+./infra/backups/provision-bucket.sh
+
+# Sync local backups (always preview with --dry-run first)
+gcloud storage rsync --recursive --dry-run ~/Backups/ gs://<infra-project>-backups/workstation/
+```
+
+## Colab Dataset & Checkpoint Buckets (`*-lab`)
+
+Provision throwaway US Always Free (`us-west1`/`us-central1`/`us-east1`, 5 GB `STANDARD`, `--soft-delete-duration=0`, 30-day auto-expiry) buckets for Colab notebooks:
+
+```bash
+gsky lab-bucket create                          # gs://exp-colab-<lab-project> in us-west1
+gsky lab-bucket create vision --expire-days=14  # gs://exp-vision-<lab-project>
+gsky lab-bucket list
+gsky lab-bucket clean vision                    # empty objects, keep bucket
+gsky lab-bucket delete vision --yes             # remove bucket and all objects
+```
+
 ## Console & Credits Portals
 
 - **Cloud Billing Console:** `https://console.cloud.google.com/billing`

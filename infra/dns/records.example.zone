@@ -1,0 +1,16 @@
+; Example BIND zone file for importing records into Cloud DNS.
+; Replace example.com. and placeholder targets with your own values locally
+; (keep personal records out of public git commits).
+;
+; Import command:
+;   gcloud dns record-sets import ./my-records.zone \
+;     --zone=<zone-name> \
+;     --project=<infra-project> \
+;     --zone-file-format
+
+$ORIGIN example.com.
+$TTL 300
+
+@       IN  A       203.0.113.10
+www     IN  CNAME   example.com.
+@       IN  TXT     "v=spf1 -all"
