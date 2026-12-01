@@ -42,7 +42,7 @@ Usage:
   gsky relink                                Relink all configured projects to your billing account
   gsky deploy-killswitch                     Deploy platform/stop-billing to your infra project
   gsky exit-node list                        List Tailscale exit-node VMs across all zones
-  gsky exit-node create <target> [--name=SLUG] [--spot]  Create an exit node (profile or --zone=Z)
+  gsky exit-node create <target> [options]   Create an exit node (profile or --zone=Z; supports --name, --spot, --machine-type, --disk-type)
   gsky exit-node start <name>                Start a stopped Tailscale exit-node VM
   gsky exit-node stop <name>                 Stop a running Tailscale exit-node VM
   gsky exit-node delete <name> [--yes]       Delete an exit-node VM and its boot disk
@@ -526,7 +526,8 @@ exit_node_usage() {
   cat <<'EOF'
 Usage:
   gsky exit-node list                                  List all Tailscale exit-node VMs in GSKY_INFRA_PROJECT
-  gsky exit-node create <profile|--zone=Z> [--name=SLUG] [--spot]  Provision an exit node (profile/city alias or any --zone=Z)
+  gsky exit-node create <profile|--zone=Z> [--name=SLUG] [--spot] [--machine-type=T] [--disk-type=T]
+                                                       Provision an exit node (profile/city alias or any --zone=Z)
   gsky exit-node start <name> [--zone=Z]               Start a stopped Tailscale exit-node VM
   gsky exit-node stop <name> [--zone=Z]                Stop a running Tailscale exit-node VM
   gsky exit-node delete <name> [--zone=Z] [--yes]      Delete a Tailscale exit-node VM and its boot disk

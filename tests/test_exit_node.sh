@@ -394,11 +394,21 @@ assert_not_contains "$LAST_LOG" "compute ssh" "provision_fresh: default interact
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_fresh: prints exact interactive IAP SSH command"
 assert_not_contains "$LAST_OUT" "stop or delete it" "provision_fresh: Always Free US node does not print on-demand cost reminder"
 
-# --- Provisioning: US node rejects --spot ---
+# --- Provisioning: US node rejects --spot and non-Always-Free overrides ---
 run_cmd "provision_us_spot_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --spot
 assert_eq "$LAST_RC" "1" "provision_us_spot_rejected: exits 1"
 assert_contains "$LAST_ERR" "--spot is not allowed for us-west1" "provision_us_spot_rejected: explains Always Free rule"
 assert_eq "$LAST_LOG" "" "provision_us_spot_rejected: makes no gcloud calls"
+
+run_cmd "provision_us_mt_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --machine-type=n4-highcpu-2
+assert_eq "$LAST_RC" "1" "provision_us_mt_rejected: exits 1"
+assert_contains "$LAST_ERR" "--machine-type=n4-highcpu-2 is not allowed for us-west1" "provision_us_mt_rejected: enforces e2-micro Always Free rule"
+assert_eq "$LAST_LOG" "" "provision_us_mt_rejected: makes no gcloud calls"
+
+run_cmd "provision_us_dt_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --disk-type=hyperdisk-balanced
+assert_eq "$LAST_RC" "1" "provision_us_dt_rejected: exits 1"
+assert_contains "$LAST_ERR" "--disk-type=hyperdisk-balanced is not allowed for us-west1" "provision_us_dt_rejected: enforces pd-standard Always Free rule"
+assert_eq "$LAST_LOG" "" "provision_us_dt_rejected: makes no gcloud calls"
 
 # --- Provisioning: Mumbai on-demand (standard & --spot) ---
 run_cmd "provision_mumbai_std" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_MUMBAI"
@@ -466,13 +476,18 @@ run_cmd "create_bangkok_alias" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u
 assert_eq "$LAST_RC" "0" "create_bangkok_alias: exit code 0"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "create_bangkok_alias: maps bangkok -> gc-exit-bangkok"
 assert_contains "$LAST_LOG" "--zone=asia-southeast3-a" "create_bangkok_alias: uses asia-southeast3-a"
-assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "create_bangkok_alias: 10GB pd-standard"
+assert_contains "$LAST_LOG" "--machine-type=n4-highcpu-2" "create_bangkok_alias: applies asia-southeast3 n4-highcpu-2 override"
+assert_contains "$LAST_LOG" "--boot-disk-type=hyperdisk-balanced" "create_bangkok_alias: applies asia-southeast3 hyperdisk-balanced override"
+assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "create_bangkok_alias: 10GB hyperdisk-balanced"
 assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "create_bangkok_alias: STANDARD default"
+assert_contains "$LAST_OUT" "Prefer --spot and delete when finished" "create_bangkok_alias: prints non-e2-micro cost note"
 
 run_cmd "create_bkk_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create bkk --spot
 assert_eq "$LAST_RC" "0" "create_bkk_spot: exit code 0"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "create_bkk_spot: maps bkk -> gc-exit-bangkok"
 assert_contains "$LAST_LOG" "--zone=asia-southeast3-a" "create_bkk_spot: uses asia-southeast3-a"
+assert_contains "$LAST_LOG" "--machine-type=n4-highcpu-2" "create_bkk_spot: uses n4-highcpu-2"
+assert_contains "$LAST_LOG" "--boot-disk-type=hyperdisk-balanced" "create_bkk_spot: uses hyperdisk-balanced"
 assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "create_bkk_spot: SPOT model"
 assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "create_bkk_spot: STOP on preemption"
 
@@ -480,6 +495,30 @@ run_cmd "create_zone_bangkok_mapped" "provision_reuse_fw" env -u GSKY_INFRA_PROJ
 assert_eq "$LAST_RC" "0" "create_zone_bangkok_mapped: exit code 0"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "create_zone_bangkok_mapped: maps asia-southeast3-b -> gc-exit-bangkok"
 assert_contains "$LAST_LOG" "--zone=asia-southeast3-b" "create_zone_bangkok_mapped: honors exact requested zone"
+assert_contains "$LAST_LOG" "--machine-type=n4-highcpu-2" "create_zone_bangkok_mapped: applies asia-southeast3 machine override via --zone"
+assert_contains "$LAST_LOG" "--boot-disk-type=hyperdisk-balanced" "create_zone_bangkok_mapped: applies asia-southeast3 disk override via --zone"
+
+run_cmd "create_custom_4thgen_overrides" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create --zone=me-central2-a --name=dammam --machine-type=n4-highcpu-2 --disk-type=hyperdisk-balanced --spot
+assert_eq "$LAST_RC" "0" "create_custom_4thgen_overrides: exit code 0"
+assert_contains "$LAST_LOG" "compute instances create gc-exit-dammam" "create_custom_4thgen_overrides: uses --name=dammam -> gc-exit-dammam"
+assert_contains "$LAST_LOG" "--zone=me-central2-a" "create_custom_4thgen_overrides: uses me-central2-a"
+assert_contains "$LAST_LOG" "--machine-type=n4-highcpu-2" "create_custom_4thgen_overrides: passes --machine-type through gsky"
+assert_contains "$LAST_LOG" "--boot-disk-type=hyperdisk-balanced" "create_custom_4thgen_overrides: passes --disk-type through gsky"
+assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "create_custom_4thgen_overrides: applies --spot"
+assert_contains "$LAST_OUT" "Prefer --spot and delete when finished" "create_custom_4thgen_overrides: prints non-e2-micro cost note"
+
+run_cmd "create_space_flag_overrides" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create tokyo --machine-type c4-highcpu-2 --disk-type hyperdisk-balanced
+assert_eq "$LAST_RC" "0" "create_space_flag_overrides: exit code 0"
+assert_contains "$LAST_LOG" "--machine-type=c4-highcpu-2" "create_space_flag_overrides: supports space-separated --machine-type"
+assert_contains "$LAST_LOG" "--boot-disk-type=hyperdisk-balanced" "create_space_flag_overrides: supports space-separated --disk-type"
+
+run_cmd "create_bad_machine_type" "provision_fresh" env -u GSKY_INFRA_PROJECT "$GSKY" exit-node create tokyo --machine-type="BAD_MT!"
+assert_eq "$LAST_RC" "1" "create_bad_machine_type: exits 1"
+assert_contains "$LAST_ERR" "Invalid --machine-type value" "create_bad_machine_type: rejects malformed machine type"
+
+run_cmd "create_bad_disk_type" "provision_fresh" env -u GSKY_INFRA_PROJECT "$GSKY" exit-node create tokyo --disk-type="BAD_DT!"
+assert_eq "$LAST_RC" "1" "create_bad_disk_type: exits 1"
+assert_contains "$LAST_ERR" "Invalid --disk-type value" "create_bad_disk_type: rejects malformed disk type"
 
 run_cmd "create_london_region" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create europe-west2
 assert_eq "$LAST_RC" "0" "create_london_region: exit code 0"

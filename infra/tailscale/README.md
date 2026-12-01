@@ -2,24 +2,25 @@
 
 Account-agnostic provisioning scripts for personal Tailscale exit nodes in `GSKY_INFRA_PROJECT` (`*-infra`).
 
-## Supported Profiles & Arbitrary Zones
+## Supported Locations & Profiles
 
-[`provision.sh`](provision.sh) (also wrapped by `gsky exit-node create`) supports built-in shortcuts/city aliases **plus any valid GCP zone** via `--zone=<zone>`:
+[`provision.sh`](provision.sh) (wrapped by `gsky exit-node create`) defaults to `e2-micro` + `10GB pd-standard` (`STANDARD` network tier) and applies per-region overrides where needed (Always Free `us-west1` and 4th-gen-only `asia-southeast3`):
 
-| Profile / Alias | Instance | Zone | Machine | Disk | Provisioning | Usage Pattern |
-| --- | --- | --- | --- | --- | --- | --- |
-| `us-west1` (`us`) | `gc-exit-us-west1` | `us-west1-b` | `e2-micro` | `30GB pd-standard` | `STANDARD` only | Always Free (can stay running) |
-| `mumbai` (`asia-south1`) | `gc-exit-mumbai` | `asia-south1-b` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop/delete when idle) |
-| `delhi` (`asia-south2`) | `gc-exit-delhi` | `asia-south2-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop/delete when idle) |
-| `singapore` (`sg`, `asia-southeast1`) | `gc-exit-singapore` | `asia-southeast1-b` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
-| `bangkok` (`bkk`, `asia-southeast3`) | `gc-exit-bangkok` | `asia-southeast3-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
-| `tokyo` (`asia-northeast1`) | `gc-exit-tokyo` | `asia-northeast1-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
-| `london` (`europe-west2`) | `gc-exit-london` | `europe-west2-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
-| `frankfurt` (`europe-west3`) | `gc-exit-frankfurt` | `europe-west3-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
-| `sydney` (`australia-southeast1`) | `gc-exit-sydney` | `australia-southeast1-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
-| `--zone=<any-gcp-zone>` | `gc-exit-<city\|region>` | `<any-gcp-zone>` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
+| Location / Profile | Aliases | Instance | Zone | Machine Type | Boot Disk | Provisioning | Usage / Cost Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **US West (Oregon)** (`us-west1`) | `us` | `gc-exit-us-west1` | `us-west1-b` | `e2-micro` | `30GB pd-standard` | `STANDARD` only | Always Free (`--spot` & non-`e2-micro` rejected) |
+| **Mumbai** (`mumbai`) | `asia-south1` | `gc-exit-mumbai` | `asia-south1-b` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop or delete when idle) |
+| **Delhi** (`delhi`) | `asia-south2` | `gc-exit-delhi` | `asia-south2-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand (stop or delete when idle) |
+| **Singapore** (`singapore`) | `sg`, `asia-southeast1` | `gc-exit-singapore` | `asia-southeast1-b` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
+| **Bangkok** (`bangkok`) | `bkk`, `asia-southeast3` | `gc-exit-bangkok` | `asia-southeast3-a` | `n4-highcpu-2` | `10GB hyperdisk-balanced` | `STANDARD` or `--spot` | 4th-gen only (`e2-micro` unavailable); **prefer `--spot` + `delete` when done** |
+| **Tokyo** (`tokyo`) | `asia-northeast1` | `gc-exit-tokyo` | `asia-northeast1-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
+| **London** (`london`) | `europe-west2` | `gc-exit-london` | `europe-west2-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
+| **Frankfurt** (`frankfurt`) | `europe-west3` | `gc-exit-frankfurt` | `europe-west3-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
+| **Sydney** (`sydney`) | `australia-southeast1` | `gc-exit-sydney` | `australia-southeast1-a` | `e2-micro` | `10GB pd-standard` | `STANDARD` or `--spot` | On-demand / ephemeral |
+| **Any GCP zone** (`--zone=<zone>`) | — | `gc-exit-<city\|region>` | `<zone>` | `e2-micro` (or `--machine-type`) | `10GB pd-standard` (or `--disk-type`) | `STANDARD` or `--spot` | Use `--machine-type=n4-highcpu-2 --disk-type=hyperdisk-balanced` for other 4th-gen-only zones |
 
-- **Friendly naming & `--name=<slug>`:** Known regions passed via `--zone=` automatically map to their city slug (e.g. `--zone=asia-northeast1-b` → `gc-exit-tokyo`); unmapped regions fall back to `gc-exit-<region>` (e.g. `--zone=europe-north1-a` → `gc-exit-europe-north1`). Pass `--name=<slug>` to override (e.g. `--zone=europe-north1-a --name=finland` → `gc-exit-finland`).
+- **Friendly naming & `--name=<slug>`:** Known regions passed via `--zone=` automatically map to their city slug (and region overrides, e.g. `--zone=asia-southeast3-b` → `gc-exit-bangkok` with `n4-highcpu-2` + `hyperdisk-balanced`); unmapped regions fall back to `gc-exit-<region>` (e.g. `--zone=europe-north1-a` → `gc-exit-europe-north1`). Pass `--name=<slug>` to override (e.g. `--zone=europe-north1-a --name=finland` → `gc-exit-finland`).
+- **Override flags for 4th-gen-only zones:** Pass `--machine-type=TYPE` and `--disk-type=TYPE` (for example `--machine-type=n4-highcpu-2 --disk-type=hyperdisk-balanced`) to provision in any newer GCP region that does not offer `e2-micro` / `pd-standard`. Non-`e2-micro` and non-`pd-standard` overrides are rejected on the `us-west1` Always Free profile.
 - **Convenience wrappers:** [`provision-us-west1.sh`](provision-us-west1.sh), [`provision-mumbai.sh`](provision-mumbai.sh), and [`provision-delhi.sh`](provision-delhi.sh) delegate to `provision.sh`.
 
 All nodes share the same baseline hardening and networking:
@@ -35,13 +36,19 @@ All nodes share the same baseline hardening and networking:
 ## Provision & Enroll (Default Interactive Login)
 
 ```bash
-# Built-in profiles / city aliases via gsky
+# Always Free US node
 gsky exit-node create us-west1
+
+# On-demand e2-micro nodes
 gsky exit-node create mumbai --spot
 gsky exit-node create tokyo
 
-# Any GCP zone (with optional --name and --spot)
+# Bangkok (4th-gen only: auto-selects n4-highcpu-2 + 10GB hyperdisk-balanced; prefer --spot + delete)
+gsky exit-node create bangkok --spot
+
+# Any GCP zone (with optional --name, --machine-type, --disk-type, --spot)
 gsky exit-node create --zone=europe-north1-a --name=finland --spot
+gsky exit-node create --zone=me-central2-a --name=dammam --machine-type=n4-highcpu-2 --disk-type=hyperdisk-balanced --spot
 ```
 
 After the VM finishes booting (~30–60s), run the IAP SSH command printed by the script to complete one-time browser login:
@@ -57,7 +64,7 @@ Then approve the exit node in the [Tailscale Admin Console](https://login.tailsc
 Pass a one-time (or ephemeral) Tailscale auth key via the environment (for example from 1Password) at creation time:
 
 ```bash
-TS_AUTHKEY="tskey-auth-..." gsky exit-node create tokyo --spot
+TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot
 ```
 
 `TS_AUTHKEY` is streamed over IAP SSH stdin and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.

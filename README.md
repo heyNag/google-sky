@@ -73,13 +73,15 @@ google-sky/
    ./cli/gsky budget 900
    ```
 
-4. Provision or manage Tailscale exit nodes across any GCP region (Always Free `us-west1`, city aliases like `mumbai`, `delhi`, `bangkok`, `singapore`, `tokyo`, `london`, or any `--zone=<gcp-zone>`):
+4. Provision or manage Tailscale exit nodes across any GCP region (Always Free `us-west1` `e2-micro`/`30GB`, on-demand `e2-micro` aliases like `mumbai`/`delhi`/`singapore`/`tokyo`/`london`/`frankfurt`/`sydney`, 4th-gen-only `bangkok` `n4-highcpu-2`/`hyperdisk-balanced`, or any `--zone=<gcp-zone>` with optional `--machine-type` and `--disk-type`):
 
    ```bash
    ./cli/gsky exit-node list
    ./cli/gsky exit-node create bangkok --spot
    ./cli/gsky exit-node delete gc-exit-bangkok   # runs best-effort tailscale logout if RUNNING
    ```
+
+   > For non-`e2-micro` nodes (such as Bangkok's `n4-highcpu-2` + `hyperdisk-balanced`), prefer `--spot` and run `gsky exit-node delete` when done. See [`infra/tailscale/README.md`](infra/tailscale/README.md) for the full location & machine/disk table.
 
 5. When you're ready to add `gsky` to your `PATH` (after dotfiles setup):
 

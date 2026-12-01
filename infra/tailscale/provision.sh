@@ -6,8 +6,10 @@ STARTUP_SCRIPT="$SCRIPT_DIR/startup.sh"
 CONFIG_DIR="${GSKY_CONFIG_DIR:-$HOME/.config/gsky}"
 CONFIG_FILE="$CONFIG_DIR/config.env"
 
-MACHINE_TYPE="e2-micro"
-BOOT_DISK_TYPE="pd-standard"
+DEFAULT_MACHINE_TYPE="e2-micro"
+DEFAULT_BOOT_DISK_TYPE="pd-standard"
+DEFAULT_BOOT_DISK_SIZE="10GB"
+
 IMAGE_FAMILY="debian-12"
 IMAGE_PROJECT="debian-cloud"
 NETWORK_TIER="STANDARD"
@@ -19,36 +21,44 @@ IAP_SOURCE_RANGE="35.235.240.0/20"
 PROFILE=""
 CUSTOM_ZONE=""
 CUSTOM_NAME=""
+CUSTOM_MACHINE_TYPE=""
+CUSTOM_DISK_TYPE=""
 USE_SPOT=0
+
 INSTANCE_NAME=""
 ZONE=""
-BOOT_DISK_SIZE=""
+REGION=""
+MACHINE_TYPE="$DEFAULT_MACHINE_TYPE"
+BOOT_DISK_TYPE="$DEFAULT_BOOT_DISK_TYPE"
+BOOT_DISK_SIZE="$DEFAULT_BOOT_DISK_SIZE"
 PROVISIONING_MODEL="STANDARD"
-ON_DEMAND=0
+ON_DEMAND=1
+IS_ALWAYS_FREE_US=0
 
 usage() {
   cat <<'EOF'
 Provision a Google Cloud Tailscale exit node in GSKY_INFRA_PROJECT.
 
 Usage:
-  ./infra/tailscale/provision.sh <profile> [--name=SLUG] [--spot]
-  ./infra/tailscale/provision.sh --region=<profile> [--name=SLUG] [--spot]
-  ./infra/tailscale/provision.sh --zone=<gcp-zone> [--name=SLUG] [--spot]
+  ./infra/tailscale/provision.sh <profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE]
+  ./infra/tailscale/provision.sh --region=<profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE]
+  ./infra/tailscale/provision.sh --zone=<gcp-zone> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE]
 
 Built-in Profiles & City Aliases:
-  us-west1  (alias: us)                   gc-exit-us-west1   us-west1-b              30GB pd-standard  Always Free (STANDARD only)
-  mumbai    (alias: asia-south1)          gc-exit-mumbai     asia-south1-b           10GB pd-standard  On-demand (optional --spot)
-  delhi     (alias: asia-south2)          gc-exit-delhi      asia-south2-a           10GB pd-standard  On-demand (optional --spot)
-  singapore (alias: sg, asia-southeast1)  gc-exit-singapore  asia-southeast1-b       10GB pd-standard  On-demand (optional --spot)
-  bangkok   (alias: bkk, asia-southeast3) gc-exit-bangkok    asia-southeast3-a       10GB pd-standard  On-demand (optional --spot)
-  tokyo     (alias: asia-northeast1)      gc-exit-tokyo      asia-northeast1-a       10GB pd-standard  On-demand (optional --spot)
-  london    (alias: europe-west2)         gc-exit-london     europe-west2-a          10GB pd-standard  On-demand (optional --spot)
-  frankfurt (alias: europe-west3)         gc-exit-frankfurt  europe-west3-a          10GB pd-standard  On-demand (optional --spot)
-  sydney    (alias: australia-southeast1) gc-exit-sydney     australia-southeast1-a  10GB pd-standard  On-demand (optional --spot)
+  us-west1  (alias: us)                   gc-exit-us-west1   us-west1-b              e2-micro      30GB pd-standard         Always Free (STANDARD only)
+  mumbai    (alias: asia-south1)          gc-exit-mumbai     asia-south1-b           e2-micro      10GB pd-standard         On-demand (optional --spot)
+  delhi     (alias: asia-south2)          gc-exit-delhi      asia-south2-a           e2-micro      10GB pd-standard         On-demand (optional --spot)
+  singapore (alias: sg, asia-southeast1)  gc-exit-singapore  asia-southeast1-b       e2-micro      10GB pd-standard         On-demand (optional --spot)
+  bangkok   (alias: bkk, asia-southeast3) gc-exit-bangkok    asia-southeast3-a       n4-highcpu-2  10GB hyperdisk-balanced  On-demand (4th-gen only; prefer --spot + delete)
+  tokyo     (alias: asia-northeast1)      gc-exit-tokyo      asia-northeast1-a       e2-micro      10GB pd-standard         On-demand (optional --spot)
+  london    (alias: europe-west2)         gc-exit-london     europe-west2-a          e2-micro      10GB pd-standard         On-demand (optional --spot)
+  frankfurt (alias: europe-west3)         gc-exit-frankfurt  europe-west3-a          e2-micro      10GB pd-standard         On-demand (optional --spot)
+  sydney    (alias: australia-southeast1) gc-exit-sydney     australia-southeast1-a  e2-micro      10GB pd-standard         On-demand (optional --spot)
 
 Arbitrary GCP Zone:
   --zone=asia-northeast1-b                Maps known regions to city slug (gc-exit-tokyo)
-  --zone=europe-north1-a                  Falls back to gc-exit-<region> (gc-exit-europe-north1)
+  --zone=asia-southeast3-b                Applies Bangkok 4th-gen defaults (n4-highcpu-2 + hyperdisk-balanced)
+  --zone=europe-north1-a                  Defaults to e2-micro + 10GB pd-standard (gc-exit-europe-north1)
   --zone=europe-north1-a --name=finland   Overrides auto-name -> gc-exit-finland
 
 Convenience wrappers:
@@ -57,15 +67,23 @@ Convenience wrappers:
   ./infra/tailscale/provision-delhi.sh [--spot]
 
 Options:
-  --region=PROFILE   Select a built-in profile or city/region alias
-  --zone=ZONE        Provision in any valid GCP zone (10GB pd-standard, e2-micro,
-                     STANDARD network tier, optional --spot)
-  --name=SLUG        Custom node name slug (produces gc-exit-<slug>; leading
-                     'gc-exit-' is accepted without duplicating the prefix)
-  --spot             Use Spot VM pricing (--provisioning-model=SPOT, stop on preemption).
-                     Supported on on-demand/custom nodes; disallowed on the us-west1
-                     profile to preserve Always Free eligibility.
-  -h, --help         Show this help message
+  --region=PROFILE       Select a built-in profile or city/region alias
+  --zone=ZONE            Provision in any valid GCP zone (default: e2-micro, 10GB pd-standard,
+                         STANDARD network tier, optional --spot)
+  --name=SLUG            Custom node name slug (produces gc-exit-<slug>; leading
+                         'gc-exit-' is accepted without duplicating the prefix)
+  --machine-type=TYPE    Override Compute Engine machine type (e.g. n4-highcpu-2 for
+                         4th-gen-only zones). Non-e2-micro overrides are rejected on us-west1.
+  --disk-type=TYPE       Override boot disk type (e.g. hyperdisk-balanced for N4/C4 VMs).
+                         Non-pd-standard overrides are rejected on us-west1.
+  --spot                 Use Spot VM pricing (--provisioning-model=SPOT, stop on preemption).
+                         Recommended for non-e2-micro nodes (e.g. bangkok) and ephemeral use;
+                         disallowed on the us-west1 profile to preserve Always Free eligibility.
+  -h, --help             Show this help message
+
+Cost note:
+  Non-e2-micro nodes (such as bangkok's n4-highcpu-2 + hyperdisk-balanced) cost more per hour
+  than e2-micro. Use --spot and delete them with 'gsky exit-node delete <name>' when finished.
 
 Configuration:
   Reads GSKY_INFRA_PROJECT from the environment or ~/.config/gsky/config.env
@@ -93,6 +111,28 @@ region_to_slug() {
   esac
 }
 
+apply_region_overrides() {
+  local region="$1"
+  MACHINE_TYPE="$DEFAULT_MACHINE_TYPE"
+  BOOT_DISK_TYPE="$DEFAULT_BOOT_DISK_TYPE"
+  BOOT_DISK_SIZE="$DEFAULT_BOOT_DISK_SIZE"
+  ON_DEMAND=1
+
+  if [[ "$IS_ALWAYS_FREE_US" -eq 1 ]]; then
+    BOOT_DISK_SIZE="30GB"
+    ON_DEMAND=0
+    return 0
+  fi
+
+  # Per-region overrides for zones without e2-micro / pd-standard support.
+  case "$region" in
+    asia-southeast3)
+      MACHINE_TYPE="n4-highcpu-2"
+      BOOT_DISK_TYPE="hyperdisk-balanced"
+      ;;
+  esac
+}
+
 normalize_name_slug() {
   local raw="$1"
   raw="${raw#gc-exit-}"
@@ -101,6 +141,15 @@ normalize_name_slug() {
     exit 1
   fi
   printf 'gc-exit-%s' "$raw"
+}
+
+validate_gcp_token() {
+  local flag="$1"
+  local value="$2"
+  if [[ -z "$value" || ! "$value" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+    echo "Invalid $flag value: '$value'." >&2
+    exit 1
+  fi
 }
 
 parse_args() {
@@ -149,6 +198,30 @@ parse_args() {
         CUSTOM_NAME="$2"
         shift
         ;;
+      --machine-type=*)
+        CUSTOM_MACHINE_TYPE="${1#--machine-type=}"
+        ;;
+      --machine-type)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --machine-type" >&2
+          usage >&2
+          exit 1
+        fi
+        CUSTOM_MACHINE_TYPE="$2"
+        shift
+        ;;
+      --disk-type=*)
+        CUSTOM_DISK_TYPE="${1#--disk-type=}"
+        ;;
+      --disk-type)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --disk-type" >&2
+          usage >&2
+          exit 1
+        fi
+        CUSTOM_DISK_TYPE="$2"
+        shift
+        ;;
       -*)
         echo "Unknown option: $1" >&2
         usage >&2
@@ -174,7 +247,7 @@ parse_args() {
   fi
 
   if [[ -z "$PROFILE" && -z "$CUSTOM_ZONE" ]]; then
-    echo "Missing exit-node target (pass a profile like us-west1|mumbai|delhi|tokyo|singapore|london or --zone=<gcp-zone>)." >&2
+    echo "Missing exit-node target (pass a profile like us-west1|mumbai|delhi|bangkok|singapore|tokyo|london or --zone=<gcp-zone>)." >&2
     usage >&2
     exit 1
   fi
@@ -184,72 +257,57 @@ parse_args() {
       echo "Invalid GCP zone: $CUSTOM_ZONE (expected format like asia-northeast1-a)." >&2
       exit 1
     fi
-    local derived_region="${CUSTOM_ZONE%-*}"
-    local default_slug
-    default_slug="$(region_to_slug "$derived_region")"
-    INSTANCE_NAME="gc-exit-${default_slug}"
     ZONE="$CUSTOM_ZONE"
-    BOOT_DISK_SIZE="10GB"
-    ON_DEMAND=1
+    REGION="${CUSTOM_ZONE%-*}"
+    INSTANCE_NAME="gc-exit-$(region_to_slug "$REGION")"
+    IS_ALWAYS_FREE_US=0
   else
     case "$PROFILE" in
       us-west1|us)
-        INSTANCE_NAME="gc-exit-us-west1"
         ZONE="us-west1-b"
-        BOOT_DISK_SIZE="30GB"
-        ON_DEMAND=0
-        if [[ "$USE_SPOT" -eq 1 ]]; then
-          echo "--spot is not allowed for us-west1 (gc-exit-us-west1 must use STANDARD provisioning to qualify for Always Free)." >&2
-          exit 1
-        fi
+        REGION="us-west1"
+        INSTANCE_NAME="gc-exit-us-west1"
+        IS_ALWAYS_FREE_US=1
         ;;
       mumbai|asia-south1)
-        INSTANCE_NAME="gc-exit-mumbai"
         ZONE="asia-south1-b"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="asia-south1"
+        INSTANCE_NAME="gc-exit-mumbai"
         ;;
       delhi|asia-south2)
-        INSTANCE_NAME="gc-exit-delhi"
         ZONE="asia-south2-a"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="asia-south2"
+        INSTANCE_NAME="gc-exit-delhi"
         ;;
       singapore|sg|asia-southeast1)
-        INSTANCE_NAME="gc-exit-singapore"
         ZONE="asia-southeast1-b"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="asia-southeast1"
+        INSTANCE_NAME="gc-exit-singapore"
         ;;
       bangkok|bkk|asia-southeast3)
-        INSTANCE_NAME="gc-exit-bangkok"
         ZONE="asia-southeast3-a"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="asia-southeast3"
+        INSTANCE_NAME="gc-exit-bangkok"
         ;;
       tokyo|asia-northeast1)
-        INSTANCE_NAME="gc-exit-tokyo"
         ZONE="asia-northeast1-a"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="asia-northeast1"
+        INSTANCE_NAME="gc-exit-tokyo"
         ;;
       london|europe-west2)
-        INSTANCE_NAME="gc-exit-london"
         ZONE="europe-west2-a"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="europe-west2"
+        INSTANCE_NAME="gc-exit-london"
         ;;
       frankfurt|europe-west3)
-        INSTANCE_NAME="gc-exit-frankfurt"
         ZONE="europe-west3-a"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="europe-west3"
+        INSTANCE_NAME="gc-exit-frankfurt"
         ;;
       sydney|australia-southeast1)
-        INSTANCE_NAME="gc-exit-sydney"
         ZONE="australia-southeast1-a"
-        BOOT_DISK_SIZE="10GB"
-        ON_DEMAND=1
+        REGION="australia-southeast1"
+        INSTANCE_NAME="gc-exit-sydney"
         ;;
       *)
         echo "Unknown exit-node profile: $PROFILE (use a built-in profile or pass --zone=<gcp-zone>)." >&2
@@ -257,6 +315,31 @@ parse_args() {
         exit 1
         ;;
     esac
+  fi
+
+  apply_region_overrides "$REGION"
+
+  if [[ -n "$CUSTOM_MACHINE_TYPE" ]]; then
+    validate_gcp_token "--machine-type" "$CUSTOM_MACHINE_TYPE"
+    if [[ "$IS_ALWAYS_FREE_US" -eq 1 && "$CUSTOM_MACHINE_TYPE" != "e2-micro" ]]; then
+      echo "--machine-type=$CUSTOM_MACHINE_TYPE is not allowed for us-west1 (gc-exit-us-west1 must use e2-micro to qualify for Always Free)." >&2
+      exit 1
+    fi
+    MACHINE_TYPE="$CUSTOM_MACHINE_TYPE"
+  fi
+
+  if [[ -n "$CUSTOM_DISK_TYPE" ]]; then
+    validate_gcp_token "--disk-type" "$CUSTOM_DISK_TYPE"
+    if [[ "$IS_ALWAYS_FREE_US" -eq 1 && "$CUSTOM_DISK_TYPE" != "pd-standard" ]]; then
+      echo "--disk-type=$CUSTOM_DISK_TYPE is not allowed for us-west1 (gc-exit-us-west1 must use pd-standard to qualify for Always Free)." >&2
+      exit 1
+    fi
+    BOOT_DISK_TYPE="$CUSTOM_DISK_TYPE"
+  fi
+
+  if [[ "$IS_ALWAYS_FREE_US" -eq 1 && "$USE_SPOT" -eq 1 ]]; then
+    echo "--spot is not allowed for us-west1 (gc-exit-us-west1 must use STANDARD provisioning to qualify for Always Free)." >&2
+    exit 1
   fi
 
   if [[ -n "$CUSTOM_NAME" ]]; then
@@ -369,7 +452,7 @@ ensure_instance() {
     fi
   fi
 
-  echo "Creating $tier_desc VM '$INSTANCE_NAME' in $project ($ZONE)..."
+  echo "Creating $tier_desc VM '$INSTANCE_NAME' ($MACHINE_TYPE, $BOOT_DISK_SIZE $BOOT_DISK_TYPE) in $project ($ZONE)..."
   local create_args=(
     compute instances create "$INSTANCE_NAME"
     "--project=$project"
@@ -398,6 +481,29 @@ ensure_instance() {
   gcloud "${create_args[@]}"
 }
 
+print_cost_reminder() {
+  if [[ "$ON_DEMAND" -ne 1 ]]; then
+    return 0
+  fi
+
+  if [[ "$MACHINE_TYPE" != "e2-micro" ]]; then
+    cat <<EOF
+
+Cost note — $INSTANCE_NAME uses $MACHINE_TYPE ($BOOT_DISK_TYPE), which costs more than e2-micro.
+Prefer --spot and delete when finished to avoid idle disk and compute charges:
+  gsky exit-node delete $INSTANCE_NAME
+  gsky exit-node stop $INSTANCE_NAME
+EOF
+  else
+    cat <<EOF
+
+Cost reminder — $INSTANCE_NAME is an on-demand regional node; stop or delete it when done:
+  gsky exit-node stop $INSTANCE_NAME
+  gsky exit-node delete $INSTANCE_NAME
+EOF
+  fi
+}
+
 print_manual_enrollment() {
   local project="$1"
   cat <<EOF
@@ -409,14 +515,7 @@ Wait ~30-60 seconds after initial creation for the startup script to finish inst
 Then approve the exit node in the Tailscale Admin Console:
   https://login.tailscale.com/admin/machines
 EOF
-  if [[ "$ON_DEMAND" -eq 1 ]]; then
-    cat <<EOF
-
-Cost reminder — $INSTANCE_NAME is an on-demand regional node; stop or delete it when done:
-  gsky exit-node stop $INSTANCE_NAME
-  gsky exit-node delete $INSTANCE_NAME
-EOF
-  fi
+  print_cost_reminder
 }
 
 enroll_with_authkey() {
@@ -455,12 +554,7 @@ EOF
       echo "Automated Tailscale enrollment succeeded for $INSTANCE_NAME."
       echo "Approve the exit node in the Tailscale Admin Console (unless auto-approved by ACL/tag):"
       echo "  https://login.tailscale.com/admin/machines"
-      if [[ "$ON_DEMAND" -eq 1 ]]; then
-        echo ""
-        echo "Cost reminder — $INSTANCE_NAME is an on-demand regional node; stop or delete it when done:"
-        echo "  gsky exit-node stop $INSTANCE_NAME"
-        echo "  gsky exit-node delete $INSTANCE_NAME"
-      fi
+      print_cost_reminder
       return 0
     fi
     if [[ "$attempt" -lt "$attempts" ]]; then

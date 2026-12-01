@@ -55,15 +55,32 @@ gsky exit-node delete gc-exit-bangkok --yes     # best-effort tailscale logout i
 
 All nodes share the `tailscale-exit` firewall rules (UDP `41641`, IAP-only TCP `22`, deny public SSH), `service=tailscale` label, `--no-service-account --no-scopes`, `STANDARD` network tier, and ephemeral external IP:
 
+| Profile | Instance | Zone | Default Machine | Boot Disk | Cost Guidance |
+| --- | --- | --- | --- | --- | --- |
+| `us-west1` (`us`) | `gc-exit-us-west1` | `us-west1-b` | `e2-micro` | `30GB pd-standard` | Always Free (`STANDARD` only) |
+| `mumbai` (`asia-south1`) | `gc-exit-mumbai` | `asia-south1-b` | `e2-micro` | `10GB pd-standard` | Stop or delete when idle |
+| `delhi` (`asia-south2`) | `gc-exit-delhi` | `asia-south2-a` | `e2-micro` | `10GB pd-standard` | Stop or delete when idle |
+| `singapore` (`sg`, `asia-southeast1`) | `gc-exit-singapore` | `asia-southeast1-b` | `e2-micro` | `10GB pd-standard` | Ephemeral / stop when idle |
+| `bangkok` (`bkk`, `asia-southeast3`) | `gc-exit-bangkok` | `asia-southeast3-a` | `n4-highcpu-2` | `10GB hyperdisk-balanced` | 4th-gen only; **use `--spot` + `delete` when done** |
+| `tokyo` (`asia-northeast1`) | `gc-exit-tokyo` | `asia-northeast1-a` | `e2-micro` | `10GB pd-standard` | Ephemeral / stop when idle |
+| `london` (`europe-west2`) | `gc-exit-london` | `europe-west2-a` | `e2-micro` | `10GB pd-standard` | Ephemeral / stop when idle |
+| `frankfurt` (`europe-west3`) | `gc-exit-frankfurt` | `europe-west3-a` | `e2-micro` | `10GB pd-standard` | Ephemeral / stop when idle |
+| `sydney` (`australia-southeast1`) | `gc-exit-sydney` | `australia-southeast1-a` | `e2-micro` | `10GB pd-standard` | Ephemeral / stop when idle |
+
 ```bash
 # Always Free US node (e2-micro, us-west1-b, 30GB pd-standard, STANDARD)
 gsky exit-node create us-west1
 
-# On-demand regional nodes (e2-micro, 10GB pd-standard; add --spot for Spot VM pricing)
+# On-demand e2-micro nodes (add --spot for Spot VM pricing)
 gsky exit-node create mumbai                    # asia-south1-b (or --spot)
 gsky exit-node create delhi                     # asia-south2-a (or --spot)
+
+# Bangkok (4th-gen only: n4-highcpu-2 + 10GB hyperdisk-balanced; prefer --spot + delete)
 gsky exit-node create bangkok --spot            # asia-southeast3-a -> gc-exit-bangkok (alias: bkk)
+
+# Any GCP zone (override --machine-type and --disk-type for other 4th-gen-only zones)
 gsky exit-node create --zone=europe-north1-a --name=finland --spot
+gsky exit-node create --zone=me-central2-a --name=dammam --machine-type=n4-highcpu-2 --disk-type=hyperdisk-balanced --spot
 
 # Default interactive enrollment over IAP SSH (printed by create)
 gcloud compute ssh <instance-name> \
@@ -79,7 +96,7 @@ TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot
 gsky exit-node delete gc-exit-bangkok
 ```
 
-Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`), keep on-demand nodes stopped (`gsky exit-node stop <name>`) or deleted (`gsky exit-node delete <name>`) when idle, and verify removal in the Tailscale Admin Console if deleting an already-stopped non-ephemeral node.
+Approve new exit nodes in the Tailscale Admin Console (`https://login.tailscale.com/admin/machines`). Keep on-demand `e2-micro` nodes stopped (`gsky exit-node stop <name>`) when idle, and **always delete non-`e2-micro` nodes** (like `gc-exit-bangkok`, which uses `n4-highcpu-2` + `hyperdisk-balanced`) when finished so neither compute nor Hyperdisk charges accumulate. Verify removal in the Tailscale Admin Console if deleting an already-stopped non-ephemeral node.
 
 ## Console & Credits Portals
 
