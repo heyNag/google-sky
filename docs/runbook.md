@@ -97,8 +97,8 @@ gcloud compute ssh <instance-name> \
   --tunnel-through-iap \
   --command="sudo tailscale up --advertise-exit-node"
 
-# Optional automated enrollment (never persist TS_AUTHKEY in git or config.env)
-TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot
+# Optional automated enrollment & ACL tags (never persist TS_AUTHKEY in git or config.env; passed via file: over IAP SSH stdin)
+TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot --advertise-tags=tag:exit-node
 
 # Tear down an ephemeral node completely (best-effort tailscale logout if RUNNING + VM + boot disk; keeps shared firewall rules)
 gsky exit-node delete gc-exit-bangkok

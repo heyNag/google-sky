@@ -727,8 +727,30 @@ assert_contains "$LAST_LOG" "compute ssh gc-exit-us-west1 --project=demo-infra -
 assert_contains "$LAST_LOG" "google-startup-scripts.service" "provision_authkey: remote check inspects google-startup-scripts.service"
 assert_contains "$LAST_LOG" "sudo journalctl -u google-startup-scripts.service --no-pager -n 10" "provision_authkey: remote check prints last 10 journal lines on startup failure"
 assert_not_contains "$LAST_LOG" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY never leaks into gcloud argv"
+# shellcheck disable=SC2016
+assert_contains "$LAST_LOG" '--auth-key="file:$key_file"' "provision_authkey: passes auth key via file: path instead of process argv"
+# shellcheck disable=SC2016
+assert_not_contains "$LAST_LOG" '$(cat "$key_file")' "provision_authkey: avoids command-substituting raw auth key into argv"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY streamed over stdin"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "2" "provision_authkey: retried after transient SSH failure"
+
+# --- Provisioning: optional --advertise-tags / TS_TAGS ---
+run_cmd "provision_advertise_tags_manual" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS "$PROVISION_US" --advertise-tags=tag:exit-node
+assert_eq "$LAST_RC" "0" "provision_advertise_tags_manual: exit code 0"
+assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node --advertise-tags=tag:exit-node"' "provision_advertise_tags_manual: prints --advertise-tags in manual enrollment command"
+
+run_cmd "provision_advertise_tags_authkey" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_TAGS TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=2 "$PROVISION_US" --advertise-tags=tag:exit-node
+assert_eq "$LAST_RC" "0" "provision_advertise_tags_authkey: exit code 0"
+# shellcheck disable=SC2016
+assert_contains "$LAST_LOG" 'sudo tailscale up --advertise-exit-node --advertise-tags=tag:exit-node --auth-key="file:$key_file"' "provision_advertise_tags_authkey: passes --advertise-tags and file: auth key over IAP SSH"
+
+run_cmd "create_ts_tags_env_normalized" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY TS_TAGS="exit-node,us" "$GSKY" exit-node create us-west1
+assert_eq "$LAST_RC" "0" "create_ts_tags_env_normalized: exit code 0"
+assert_contains "$LAST_OUT" '--command="sudo tailscale up --advertise-exit-node --advertise-tags=tag:exit-node,tag:us"' "create_ts_tags_env_normalized: normalizes TS_TAGS entries with tag: prefix"
+
+run_cmd "provision_bad_advertise_tags" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_TAGS "$PROVISION_US" --advertise-tags="tag:bad;id"
+assert_eq "$LAST_RC" "1" "provision_bad_advertise_tags: exits 1"
+assert_contains "$LAST_ERR" "Invalid --advertise-tags value" "provision_bad_advertise_tags: rejects invalid tag characters"
 
 run_cmd "provision_authkey_all_fail" "provision_authkey_all_fail" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION_US"
 assert_eq "$LAST_RC" "1" "provision_authkey_all_fail: exits 1 after exhausting retries"

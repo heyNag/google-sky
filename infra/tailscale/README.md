@@ -62,15 +62,15 @@ gcloud compute ssh <instance-name> --project=<infra-project> --zone=<zone> --tun
 
 Then approve the exit node in the [Tailscale Admin Console](https://login.tailscale.com/admin/machines).
 
-## Optional Automated Enrollment (`TS_AUTHKEY`)
+## Optional Automated Enrollment (`TS_AUTHKEY`) & ACL Tags (`--advertise-tags` / `TS_TAGS`)
 
-Pass a one-time (or ephemeral) Tailscale auth key via the environment (for example from 1Password) at creation time:
+Pass a one-time (or ephemeral) Tailscale auth key via the environment (for example from 1Password) at creation time, and optionally pre-tag the node with `--advertise-tags=tag:exit-node` (or `TS_TAGS="tag:exit-node"`):
 
 ```bash
-TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot
+TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot --advertise-tags=tag:exit-node
 ```
 
-`TS_AUTHKEY` is streamed over IAP SSH stdin and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.
+`TS_AUTHKEY` is streamed over IAP SSH stdin into a `0600` temp file (`--auth-key="file:$key_file"`, deleted on exit) and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.
 
 ## Full Ephemeral Lifecycle Control
 

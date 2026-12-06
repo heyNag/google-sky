@@ -34,6 +34,7 @@ CUSTOM_ZONE=""
 CUSTOM_NAME=""
 CUSTOM_MACHINE_TYPE=""
 CUSTOM_DISK_TYPE=""
+CUSTOM_TS_TAGS=""
 USE_SPOT=0
 
 INSTANCE_NAME=""
@@ -43,6 +44,7 @@ MACHINE_TYPE="$DEFAULT_MACHINE_TYPE"
 BOOT_DISK_TYPE="$DEFAULT_BOOT_DISK_TYPE"
 BOOT_DISK_SIZE="$DEFAULT_BOOT_DISK_SIZE"
 PROVISIONING_MODEL="STANDARD"
+TAILSCALE_TAGS=""
 ON_DEMAND=1
 IS_ALWAYS_FREE_US=0
 
@@ -51,9 +53,9 @@ usage() {
 Provision a Google Cloud Tailscale exit node in GSKY_INFRA_PROJECT.
 
 Usage:
-  ./infra/tailscale/provision.sh <profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE]
-  ./infra/tailscale/provision.sh --region=<profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE]
-  ./infra/tailscale/provision.sh --zone=<gcp-zone> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE]
+  ./infra/tailscale/provision.sh <profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS]
+  ./infra/tailscale/provision.sh --region=<profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS]
+  ./infra/tailscale/provision.sh --zone=<gcp-zone> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS]
 
 Built-in Profiles & City Aliases:
   us-west1  (alias: us)                   gc-exit-us-west1   us-west1-b              e2-micro      30GB pd-standard         Always Free (STANDARD only)
@@ -90,6 +92,8 @@ Options:
   --spot                 Use Spot VM pricing (--provisioning-model=SPOT, stop on preemption).
                          Recommended for non-e2-micro nodes (e.g. bangkok) and ephemeral use;
                          disallowed on the us-west1 profile to preserve Always Free eligibility.
+  --advertise-tags=TAGS  Optional comma-separated Tailscale ACL tags (e.g. tag:exit-node).
+                         Can also be set via TS_TAGS environment variable.
   -h, --help             Show this help message
 
 Cost note:
@@ -163,6 +167,35 @@ validate_gcp_token() {
   fi
 }
 
+normalize_ts_tags() {
+  local raw="$1"
+  local result=""
+  local item normalized
+  local IFS=','
+  local -a parts=()
+
+  if [[ -z "$raw" || "$raw" == ,* || "$raw" == *, || "$raw" == *,,* ]]; then
+    echo "Invalid --advertise-tags value: '$raw' (expected comma-separated Tailscale tags, e.g. 'tag:exit-node')." >&2
+    exit 1
+  fi
+
+  read -r -a parts <<< "$raw"
+  for item in "${parts[@]}"; do
+    if [[ ! "$item" =~ ^(tag:)?[a-z0-9][a-z0-9-]*$ ]]; then
+      echo "Invalid --advertise-tags value: '$raw' (each tag must match '[tag:]<lowercase-alnum-hyphen>', e.g. 'tag:exit-node')." >&2
+      exit 1
+    fi
+    normalized="tag:${item#tag:}"
+    if [[ -n "$result" ]]; then
+      result="${result},${normalized}"
+    else
+      result="$normalized"
+    fi
+  done
+
+  printf '%s' "$result"
+}
+
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -231,6 +264,18 @@ parse_args() {
           exit 1
         fi
         CUSTOM_DISK_TYPE="$2"
+        shift
+        ;;
+      --advertise-tags=*)
+        CUSTOM_TS_TAGS="${1#--advertise-tags=}"
+        ;;
+      --advertise-tags)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --advertise-tags" >&2
+          usage >&2
+          exit 1
+        fi
+        CUSTOM_TS_TAGS="$2"
         shift
         ;;
       -*)
@@ -361,6 +406,11 @@ parse_args() {
     PROVISIONING_MODEL="SPOT"
   else
     PROVISIONING_MODEL="STANDARD"
+  fi
+
+  local raw_ts_tags="${CUSTOM_TS_TAGS:-${TS_TAGS:-}}"
+  if [[ -n "$raw_ts_tags" ]]; then
+    TAILSCALE_TAGS="$(normalize_ts_tags "$raw_ts_tags")"
   fi
 }
 
@@ -517,10 +567,14 @@ EOF
 
 print_manual_enrollment() {
   local project="$1"
+  local ts_up_cmd="sudo tailscale up --advertise-exit-node"
+  if [[ -n "$TAILSCALE_TAGS" ]]; then
+    ts_up_cmd="$ts_up_cmd --advertise-tags=$TAILSCALE_TAGS"
+  fi
   cat <<EOF
 
 Next step — enroll $INSTANCE_NAME via one-time interactive browser login over IAP SSH:
-  gcloud compute ssh $INSTANCE_NAME --project=$project --zone=$ZONE --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"
+  gcloud compute ssh $INSTANCE_NAME --project=$project --zone=$ZONE --tunnel-through-iap --command="$ts_up_cmd"
 
 Wait ~30-60 seconds after initial creation for the startup script to finish installing Tailscale.
 Then approve the exit node in the Tailscale Admin Console:
@@ -535,6 +589,10 @@ enroll_with_authkey() {
   local delay="${GSKY_SSH_RETRY_DELAY:-5}"
   SSH_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/gsky-ssh-err.XXXXXX")"
   local ssh_err="$SSH_ERR_FILE"
+  local ts_up_flags="--advertise-exit-node"
+  if [[ -n "$TAILSCALE_TAGS" ]]; then
+    ts_up_flags="$ts_up_flags --advertise-tags=$TAILSCALE_TAGS"
+  fi
   local remote_cmd
   remote_cmd="$(cat <<'EOF'
 set -eu
@@ -566,9 +624,9 @@ if ! command -v tailscale >/dev/null 2>&1; then
   sudo journalctl -u google-startup-scripts.service --no-pager -n 10 >&2 || true
   exit 42
 fi
-sudo tailscale up --advertise-exit-node --auth-key="$(cat "$key_file")"
 EOF
 )"
+  remote_cmd="${remote_cmd}"$'\n'"sudo tailscale up ${ts_up_flags} --auth-key=\"file:\$key_file\""
 
   echo "TS_AUTHKEY detected in environment; enrolling $INSTANCE_NAME over IAP SSH..."
   local attempt=1
