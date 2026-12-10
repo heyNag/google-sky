@@ -50,6 +50,8 @@ TAILSCALE_TAGS=""
 TAILSCALE_HOSTNAME=""
 ON_DEMAND=1
 IS_ALWAYS_FREE_US=0
+INSTANCE_EXISTED=0
+INSTANCE_STARTED=0
 
 usage() {
   cat <<'EOF'
@@ -107,6 +109,8 @@ Configuration:
 
 Enrollment:
   Precedence: TS_AUTHKEY env var > GSKY_TS_AUTHKEY_OP_REF (via 1Password CLI 'op read') > interactive browser login.
+  Idempotency: if the VM already exists and is stopped, it is started automatically; if it is already
+               running and registered as a Tailscale exit node, enrollment is skipped ("nothing more to do").
   Default:  interactive one-time browser login over IAP SSH (no auth key required).
   Optional: set TS_AUTHKEY in the environment or GSKY_TS_AUTHKEY_OP_REF="op://Vault/Item/field" in
             ~/.config/gsky/config.env to enroll automatically over IAP SSH without persisting any
@@ -575,12 +579,28 @@ ensure_firewall_rules() {
 
 ensure_instance() {
   local project="$1"
+  local existing_status=""
 
-  if gcloud compute instances describe "$INSTANCE_NAME" \
+  if existing_status="$(gcloud compute instances describe "$INSTANCE_NAME" \
     --project="$project" \
     --zone="$ZONE" \
-    --quiet >/dev/null 2>&1; then
-    echo "Instance '$INSTANCE_NAME' already exists in $project ($ZONE); skipping creation."
+    --format="value(status)" \
+    --quiet 2>/dev/null)"; then
+    INSTANCE_EXISTED=1
+    existing_status="${existing_status:-RUNNING}"
+    case "$existing_status" in
+      TERMINATED|STOPPED|SUSPENDED)
+        echo "Instance '$INSTANCE_NAME' already exists in $project ($ZONE) with status $existing_status; starting it..."
+        gcloud compute instances start "$INSTANCE_NAME" \
+          --project="$project" \
+          --zone="$ZONE" \
+          --quiet
+        INSTANCE_STARTED=1
+        ;;
+      *)
+        echo "Instance '$INSTANCE_NAME' already exists in $project ($ZONE) (status: $existing_status); skipping creation."
+        ;;
+    esac
     return 0
   fi
 
@@ -786,6 +806,63 @@ enroll_with_op_ref() {
   return "$rc"
 }
 
+check_existing_tailscale_registered() {
+  local project="$1"
+  local attempts="${GSKY_SSH_CHECK_ATTEMPTS:-2}"
+  if [[ "$INSTANCE_STARTED" -eq 1 ]]; then
+    attempts="${GSKY_SSH_RETRY_ATTEMPTS:-10}"
+  fi
+  local delay="${GSKY_SSH_RETRY_DELAY:-5}"
+  SSH_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/gsky-ssh-err.XXXXXX")"
+  local ssh_err="$SSH_ERR_FILE"
+  local check_cmd
+  check_cmd="$(cat <<'EOF'
+set -eu
+if ! command -v tailscale >/dev/null 2>&1 || ! systemctl is-active --quiet tailscaled; then
+  exit 10
+fi
+status_json="$(sudo tailscale status --peers=false --json 2>/dev/null || true)"
+if printf '%s' "$status_json" | grep -q '"BackendState"[[:space:]]*:[[:space:]]*"Running"' \
+  && printf '%s' "$status_json" | grep -q '"ExitNodeOption"[[:space:]]*:[[:space:]]*true'; then
+  exit 0
+fi
+exit 10
+EOF
+)"
+
+  local attempt=1
+  local ssh_rc=0
+  while [[ "$attempt" -le "$attempts" ]]; do
+    ssh_rc=0
+    gcloud compute ssh "$INSTANCE_NAME" \
+      --project="$project" \
+      --zone="$ZONE" \
+      --tunnel-through-iap \
+      --quiet \
+      --command="$check_cmd" </dev/null >/dev/null 2>"$ssh_err" || ssh_rc=$?
+
+    if [[ "$ssh_rc" -eq 0 ]]; then
+      rm -f "$ssh_err"
+      return 0
+    fi
+
+    if [[ "$ssh_rc" -eq 10 ]]; then
+      rm -f "$ssh_err"
+      return 1
+    fi
+
+    if [[ "$attempt" -lt "$attempts" ]]; then
+      echo "Waiting for $INSTANCE_NAME SSH to check Tailscale status (attempt $attempt/$attempts)..."
+      sleep "$delay"
+    fi
+    attempt=$((attempt + 1))
+  done
+
+  echo "Warning: could not verify Tailscale status on $INSTANCE_NAME over IAP SSH; continuing to enrollment." >&2
+  rm -f "$ssh_err"
+  return 1
+}
+
 main() {
   parse_args "$@"
   load_config
@@ -795,6 +872,20 @@ main() {
   ensure_compute_api "$project"
   ensure_firewall_rules "$project"
   ensure_instance "$project"
+
+  if [[ "$INSTANCE_EXISTED" -eq 1 ]]; then
+    echo "Checking Tailscale registration on existing VM '$INSTANCE_NAME' over IAP SSH..."
+    if check_existing_tailscale_registered "$project"; then
+      if [[ "$INSTANCE_STARTED" -eq 1 ]]; then
+        echo "Started '$INSTANCE_NAME' ($ZONE); it is already registered in Tailscale — nothing more to do."
+      else
+        echo "Instance '$INSTANCE_NAME' ($ZONE) is already running and registered in Tailscale — nothing more to do."
+      fi
+      print_cost_reminder
+      return 0
+    fi
+    echo "Instance '$INSTANCE_NAME' is not yet registered as a Tailscale exit node; continuing with enrollment..."
+  fi
 
   if [[ -n "${TS_AUTHKEY:-}" ]]; then
     enroll_with_authkey "$project"

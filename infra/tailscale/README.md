@@ -74,6 +74,8 @@ TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot --tailscale-hos
 
 `TS_AUTHKEY` (whether passed directly or fetched via `op read`) is streamed over IAP SSH stdin into a `0600` temp file (`--auth-key="file:$key_file"`, deleted on exit) and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.
 
+Re-running `gsky exit-node create <profile>` on a node that already exists is wake-aware and idempotent: if the VM is stopped (`TERMINATED`/`STOPPED`), it starts it automatically; it then checks Tailscale status over IAP SSH and skips re-enrollment (and 1Password Touch ID) if the node is already running and registered as an exit node, or proceeds with enrollment if not.
+
 ## OS Patching (Long-Lived `gc-exit-us-west1`)
 
 Keep `startup.sh` lean without `unattended-upgrades`. Refresh the long-lived Always Free US node periodically as cattle to pull a fresh base image, kernel, and `tailscale` package in ~60 seconds:

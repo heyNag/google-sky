@@ -5,7 +5,7 @@ Current capabilities and deferred items for `google-sky` and the `gsky` CLI. Fol
 ## Implemented
 
 - **Two-Tier Billing Kill-Switch & Control Plane (`platform/stop-billing/`, `cli/gsky`):**
-  - Account-agnostic `gsky` CLI (`init`, `status`, `doctor`, `budget`, `relink`, `deploy-killswitch`) backed by local `~/.config/gsky/config.env` (mode `600`, template in [`config.env.example`](config.env.example)).
+  - Account-agnostic `gsky` CLI (`init`, `status`, `doctor`, `budget`, `relink`, `deploy-killswitch`, `completion`) backed by local `~/.config/gsky/config.env` (mode `600`, template in [`config.env.example`](config.env.example)) with Zsh/Bash tab-completion.
   - Dynamic two-tier Gen2 Cloud Run kill-switch (`>=100%` unlinks all workload projects while keeping `*-infra` online; `>=120%` unlinks `*-infra` as well) with partial-failure propagation and `.gcloudignore` packaging hygiene.
 - **Parallel Idle-Resource Audit (`gsky status`) & Read-Only Preflight (`gsky doctor`):**
   - `gsky status` scans all configured projects in parallel for Compute Engine VMs (including stopped/Spot-preempted `TERMINATED` VMs), Compute Disks (zonal & regional, catching paid Hyperdisks and orphaned disks), non-zero-min-instance Cloud Run services, static external IPs, and Cloud Storage buckets while cleanly skipping disabled APIs.

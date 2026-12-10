@@ -1,4 +1,5 @@
 PREFIX ?= $(HOME)/.local/bin
+ZSH_COMPLETION_DIR ?= $(if $(wildcard /opt/homebrew/share/zsh/site-functions/.),/opt/homebrew/share/zsh/site-functions,$(HOME)/.local/share/zsh/site-functions)
 
 .PHONY: check lint test install uninstall
 
@@ -32,6 +33,11 @@ install:
 	mkdir -p "$(PREFIX)"
 	ln -sf "$(CURDIR)/cli/gsky" "$(PREFIX)/gsky"
 	@echo "Linked $(PREFIX)/gsky -> $(CURDIR)/cli/gsky"
+	@if mkdir -p "$(ZSH_COMPLETION_DIR)" 2>/dev/null && ./cli/gsky completion zsh > "$(ZSH_COMPLETION_DIR)/_gsky" 2>/dev/null; then \
+		echo "Installed Zsh completion -> $(ZSH_COMPLETION_DIR)/_gsky"; \
+	else \
+		echo "Skipped Zsh completion install (set ZSH_COMPLETION_DIR or run: gsky completion zsh)"; \
+	fi
 
 uninstall:
-	rm -f "$(PREFIX)/gsky"
+	rm -f "$(PREFIX)/gsky" "$(ZSH_COMPLETION_DIR)/_gsky"

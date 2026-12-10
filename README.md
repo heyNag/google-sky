@@ -101,7 +101,7 @@ google-sky/
    ./cli/gsky lab-bucket clean                   # wipe objects; or 'lab-bucket delete' to remove bucket
    ```
 
-6. Optionally symlink `gsky` onto your `PATH` (defaults to `~/.local/bin/gsky`):
+6. Optionally symlink `gsky` onto your `PATH` (defaults to `~/.local/bin/gsky`) and install Zsh tab completion (`_gsky` — or run `gsky completion zsh|bash` directly):
 
    ```bash
    make install

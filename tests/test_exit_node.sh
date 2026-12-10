@@ -199,6 +199,86 @@ case "$scenario" in
         exit 0
         ;;
       "compute instances describe")
+        echo "RUNNING"
+        exit 0
+        ;;
+      "compute ssh "*)
+        # Not yet registered in Tailscale -> exit 10
+        exit 10
+        ;;
+    esac
+    ;;
+
+  provision_existing_registered)
+    case "$cmd" in
+      "services list "*)
+        echo "compute.googleapis.com"
+        exit 0
+        ;;
+      "compute firewall-rules describe")
+        exit 0
+        ;;
+      "compute instances describe")
+        echo "RUNNING"
+        exit 0
+        ;;
+      "compute ssh "*)
+        if [[ "$*" == *"tailscale status"* ]]; then
+          exit 0
+        fi
+        exit 1
+        ;;
+    esac
+    ;;
+
+  provision_existing_stopped_registered)
+    case "$cmd" in
+      "services list "*)
+        echo "compute.googleapis.com"
+        exit 0
+        ;;
+      "compute firewall-rules describe")
+        exit 0
+        ;;
+      "compute instances describe")
+        echo "TERMINATED"
+        exit 0
+        ;;
+      "compute instances start")
+        exit 0
+        ;;
+      "compute ssh "*)
+        if [[ "$*" == *"tailscale status"* ]]; then
+          exit 0
+        fi
+        exit 1
+        ;;
+    esac
+    ;;
+
+  provision_existing_stopped_unregistered)
+    case "$cmd" in
+      "services list "*)
+        echo "compute.googleapis.com"
+        exit 0
+        ;;
+      "compute firewall-rules describe")
+        exit 0
+        ;;
+      "compute instances describe")
+        echo "TERMINATED"
+        exit 0
+        ;;
+      "compute instances start")
+        exit 0
+        ;;
+      "compute ssh "*)
+        if [[ "$*" == *"tailscale status"* ]]; then
+          exit 10
+        fi
+        stdin_data="$(cat)"
+        printf '%s' "$stdin_data" > "$state_dir/ssh_stdin.txt"
+        echo "Tailscale up OK"
         exit 0
         ;;
     esac
@@ -933,6 +1013,41 @@ assert_eq "$op_pty_rc" "0" "pty_op_ref: exits 0"
 assert_not_contains "$op_pty_out" "Optional Tailscale auth key" "pty_op_ref: skips manual authkey prompt when GSKY_TS_AUTHKEY_OP_REF set"
 assert_contains "$op_pty_out" "Using 1Password auth-key reference" "pty_op_ref: informs user 1Password ref will be used"
 assert_eq "$(cat "$op_dir/state/ssh_stdin.txt")" "tskey-auth-from-1password" "pty_op_ref: enrolls using key from mock op"
+
+# --- Provisioning: existing VM wake-up and already-registered short-circuit ---
+# 1. Existing RUNNING VM already registered in Tailscale -> skips op read and tailscale up
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+exist_reg_rc=0
+exist_reg_out="$(PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_existing_registered" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" MOCK_OP_LOG="$op_dir/op.log" GSKY_SSH_RETRY_DELAY=0 env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u GSKY_TS_AUTHKEY_OP_REF "$PROVISION" us-west1)" || exist_reg_rc=$?
+assert_eq "$exist_reg_rc" "0" "existing_registered: exits 0"
+assert_eq "$(cat "$op_dir/op.log")" "" "existing_registered: does not invoke op read"
+assert_not_contains "$(cat "$op_dir/gcloud.log")" "instances create" "existing_registered: skips VM create"
+assert_not_contains "$(cat "$op_dir/gcloud.log")" "instances start" "existing_registered: skips VM start"
+assert_not_contains "$(cat "$op_dir/gcloud.log")" "tailscale up" "existing_registered: skips tailscale up"
+assert_contains "$exist_reg_out" "already running and registered in Tailscale — nothing more to do." "existing_registered: prints nothing-more-to-do message"
+
+# 2. Existing TERMINATED VM already registered after wake-up -> starts VM, skips op read
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+stopped_reg_rc=0
+stopped_reg_out="$(PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_existing_stopped_registered" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" MOCK_OP_LOG="$op_dir/op.log" GSKY_SSH_RETRY_DELAY=0 env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u GSKY_TS_AUTHKEY_OP_REF "$PROVISION" mumbai --spot --tailscale-hostname=gc-mumbai)" || stopped_reg_rc=$?
+assert_eq "$stopped_reg_rc" "0" "stopped_registered: exits 0"
+assert_contains "$(cat "$op_dir/gcloud.log")" "compute instances start gc-exit-mumbai --project=demo-infra --zone=asia-south1-b --quiet" "stopped_registered: wakes up stopped VM"
+assert_eq "$(cat "$op_dir/op.log")" "" "stopped_registered: skips op read when already registered"
+assert_contains "$stopped_reg_out" "Started 'gc-exit-mumbai' (asia-south1-b); it is already registered in Tailscale — nothing more to do." "stopped_registered: reports started and already registered"
+
+# 3. Existing TERMINATED VM NOT registered after wake-up -> starts VM, reads op, enrolls
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+: > "$op_dir/state/ssh_stdin.txt"
+stopped_unreg_rc=0
+stopped_unreg_out="$(PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_existing_stopped_unregistered" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" MOCK_OP_LOG="$op_dir/op.log" GSKY_SSH_RETRY_DELAY=0 env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u GSKY_TS_AUTHKEY_OP_REF "$PROVISION" mumbai --spot --tailscale-hostname=gc-mumbai)" || stopped_unreg_rc=$?
+assert_eq "$stopped_unreg_rc" "0" "stopped_unregistered: exits 0"
+assert_contains "$(cat "$op_dir/gcloud.log")" "compute instances start gc-exit-mumbai --project=demo-infra --zone=asia-south1-b --quiet" "stopped_unregistered: wakes up stopped VM"
+assert_eq "$(cat "$op_dir/op.log")" "read op://Personal/Tailscale/credential" "stopped_unregistered: reads auth key from 1Password"
+assert_eq "$(cat "$op_dir/state/ssh_stdin.txt")" "tskey-auth-from-1password" "stopped_unregistered: enrolls woken VM over IAP SSH"
+assert_contains "$stopped_unreg_out" "Automated Tailscale enrollment succeeded for gc-exit-mumbai." "stopped_unregistered: reports enrollment success"
 
 run_cmd "provision_authkey_all_fail" "provision_authkey_all_fail" env -u GSKY_INFRA_PROJECT -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION" us-west1
 assert_eq "$LAST_RC" "1" "provision_authkey_all_fail: exits 1 after exhausting retries"

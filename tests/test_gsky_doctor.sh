@@ -241,6 +241,38 @@ assert_eq "$missing_rc" "1" "missing_config: exits 1"
 assert_contains "$missing_out" "[FAIL] Local config:" "missing_config: reports missing config"
 assert_contains "$missing_out" "gsky init" "missing_config: suggests gsky init"
 
+# Case 5: gsky completion (zsh, bash, unsupported shell)
+zsh_comp="$TMP_ROOT/_gsky"
+zsh_rc=0
+"$GSKY" completion zsh >"$zsh_comp" || zsh_rc=$?
+assert_eq "$zsh_rc" "0" "completion_zsh: exits 0"
+zsh_src="$(cat "$zsh_comp")"
+assert_contains "$zsh_src" "#compdef gsky" "completion_zsh: emits #compdef header"
+assert_contains "$zsh_src" "exit-node:" "completion_zsh: includes exit-node command"
+assert_contains "$zsh_src" "mumbai:" "completion_zsh: includes mumbai profile"
+assert_contains "$zsh_src" "--tailscale-hostname=:" "completion_zsh: includes --tailscale-hostname flag"
+if command -v zsh >/dev/null 2>&1; then
+  zsh_syntax_rc=0
+  zsh -n "$zsh_comp" || zsh_syntax_rc=$?
+  assert_eq "$zsh_syntax_rc" "0" "completion_zsh: passes zsh -n syntax check"
+fi
+
+bash_comp="$TMP_ROOT/gsky.bash"
+bash_rc=0
+"$GSKY" completion bash >"$bash_comp" || bash_rc=$?
+assert_eq "$bash_rc" "0" "completion_bash: exits 0"
+bash_src="$(cat "$bash_comp")"
+assert_contains "$bash_src" "complete -F _gsky_completions gsky" "completion_bash: registers bash completion"
+assert_contains "$bash_src" "--tailscale-hostname=" "completion_bash: includes --tailscale-hostname flag"
+bash_syntax_rc=0
+bash -n "$bash_comp" || bash_syntax_rc=$?
+assert_eq "$bash_syntax_rc" "0" "completion_bash: passes bash -n syntax check"
+
+bad_shell_rc=0
+bad_shell_err="$("$GSKY" completion fish 2>&1 >/dev/null)" || bad_shell_rc=$?
+assert_eq "$bad_shell_rc" "1" "completion_bad_shell: exits 1 on unsupported shell"
+assert_contains "$bad_shell_err" "Unsupported shell for completion" "completion_bad_shell: prints clear error"
+
 echo "Passed: $PASS, Failed: $FAIL"
 if [[ "$FAIL" -gt 0 ]]; then
   exit 1

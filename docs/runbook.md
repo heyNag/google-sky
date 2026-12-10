@@ -125,6 +125,9 @@ gsky exit-node delete                           # interactive numbered picker (T
 gsky lab-bucket create                          # gs://exp-colab-<lab-project> in us-west1 (soft-delete=0)
 gsky lab-bucket list
 gsky lab-bucket clean                           # empty objects, keep bucket (or 'lab-bucket delete')
+
+# Shell tab-completion (also installed automatically for Zsh by 'make install')
+gsky completion zsh                             # or 'gsky completion bash'
 ```
 
 ## Tailscale Exit Nodes (Always Free US + On-Demand / Ephemeral Regions)

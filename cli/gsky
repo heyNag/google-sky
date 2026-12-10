@@ -48,6 +48,7 @@ Usage:
   gsky exit-node stop <name>                 Stop a running Tailscale exit-node VM
   gsky exit-node delete [name] [--yes]       Delete an exit-node VM and its boot disk (interactive picker if no args in a TTY)
   gsky lab-bucket <create|list|clean|delete> Manage US Always Free Colab dataset buckets in your lab project
+  gsky completion <zsh|bash>                 Output shell tab-completion script (for zsh or bash)
 EOF
 }
 
@@ -1550,6 +1551,285 @@ cmd_lab_bucket() {
   GSKY_CONFIG_DIR="$CONFIG_DIR" "$helper" "$@"
 }
 
+cmd_completion() {
+  case "${1:-}" in
+    zsh)
+      cat <<'EOF'
+#compdef gsky
+
+_gsky() {
+  local -a commands exit_subcmds lab_subcmds profiles instances budget_caps shells
+  commands=(
+    'init:Configure billing account, budget ID, and projects locally'
+    'status:Show active gcloud config, budget, linked projects, VMs, disks, Run, IPs, buckets'
+    'doctor:Verify local config and kill-switch wiring (read-only)'
+    'budget:Show current budget or update monthly amount'
+    'relink:Relink all configured projects to your billing account'
+    'deploy-killswitch:Deploy platform/stop-billing to your infra project'
+    'exit-node:Manage Tailscale exit-node VMs across GCP zones'
+    'lab-bucket:Manage US Always Free Colab dataset buckets in your lab project'
+    'completion:Output shell tab-completion script (zsh or bash)'
+  )
+  exit_subcmds=(
+    'list:List Tailscale exit-node VMs across all zones'
+    'create:Create (or wake and verify) a Tailscale exit node'
+    'start:Start a stopped Tailscale exit-node VM'
+    'stop:Stop a running Tailscale exit-node VM'
+    'delete:Delete an exit-node VM and its boot disk'
+  )
+  lab_subcmds=(
+    'create:Provision an Always Free US Colab dataset bucket'
+    'list:List Colab buckets in *-lab'
+    'clean:Empty objects in a Colab bucket while keeping the bucket'
+    'delete:Delete a Colab bucket and all objects inside it'
+  )
+  profiles=(
+    'us-west1:Always Free US (us-west1-b, e2-micro, 30GB pd-standard)'
+    'mumbai:India (asia-south1-b, e2-micro, 10GB pd-standard)'
+    'delhi:India (asia-south2-a, e2-micro, 10GB pd-standard)'
+    'singapore:Singapore (asia-southeast1-b, e2-micro, 10GB pd-standard)'
+    'bangkok:Thailand (asia-southeast3-a, n4-highcpu-2 + hyperdisk-balanced)'
+    'tokyo:Japan (asia-northeast1-a, e2-micro, 10GB pd-standard)'
+    'london:UK (europe-west2-a, e2-micro, 10GB pd-standard)'
+    'frankfurt:Germany (europe-west3-a, e2-micro, 10GB pd-standard)'
+    'sydney:Australia (australia-southeast1-a, e2-micro, 10GB pd-standard)'
+  )
+  instances=(
+    'gc-exit-us-west1:Always Free US exit node'
+    'gc-exit-mumbai:Mumbai exit node'
+    'gc-exit-delhi:Delhi exit node'
+    'gc-exit-singapore:Singapore exit node'
+    'gc-exit-bangkok:Bangkok exit node'
+    'gc-exit-tokyo:Tokyo exit node'
+    'gc-exit-london:London exit node'
+    'gc-exit-frankfurt:Frankfurt exit node'
+    'gc-exit-sydney:Sydney exit node'
+  )
+  budget_caps=(
+    '500:Google AI Pro conservative cap (INR)'
+    '900:Google AI Pro full allowance (INR)'
+    '3500:Google AI Ultra 5x (INR)'
+    '8800:Google AI Ultra 20x (INR)'
+  )
+  shells=(
+    'zsh:Output Zsh completion script'
+    'bash:Output Bash completion script'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'gsky command' commands
+    return
+  fi
+
+  case "${words[2]}" in
+    budget)
+      if (( CURRENT == 3 )); then
+        _describe -t budget_caps 'monthly budget cap' budget_caps
+      fi
+      ;;
+    completion)
+      if (( CURRENT == 3 )); then
+        _describe -t shells 'shell' shells
+      fi
+      ;;
+    exit-node)
+      if (( CURRENT == 3 )); then
+        _describe -t exit_subcmds 'exit-node subcommand' exit_subcmds
+        return
+      fi
+      case "${words[3]}" in
+        create)
+          local -a create_opts
+          create_opts=(
+            '--spot:Use Spot VM pricing (stop on preemption)'
+            '--zone=:Provision in any GCP zone (e.g. europe-north1-a)'
+            '--region=:Select a built-in profile or city/region alias'
+            '--name=:Custom node name slug (produces gc-exit-<slug>)'
+            '--machine-type=:Override Compute Engine machine type'
+            '--disk-type=:Override boot disk type'
+            '--advertise-tags=:Comma-separated Tailscale ACL tags'
+            '--tailscale-hostname=:Custom Tailscale node hostname'
+            '--help:Show help message'
+          )
+          if [[ "${words[CURRENT]}" == -* ]]; then
+            _describe -t create_opts 'option' create_opts
+          else
+            _describe -t profiles 'location profile' profiles
+            _describe -t create_opts 'option' create_opts
+          fi
+          ;;
+        start|stop)
+          local -a power_opts
+          power_opts=(
+            '--zone=:Disambiguate VM zone if name exists in multiple zones'
+            '--help:Show help message'
+          )
+          if [[ "${words[CURRENT]}" == -* ]]; then
+            _describe -t power_opts 'option' power_opts
+          else
+            _describe -t instances 'exit node' instances
+            _describe -t power_opts 'option' power_opts
+          fi
+          ;;
+        delete)
+          local -a del_opts
+          del_opts=(
+            '--yes:Skip interactive confirmation prompt'
+            '--zone=:Disambiguate VM zone if name exists in multiple zones'
+            '--help:Show help message'
+          )
+          if [[ "${words[CURRENT]}" == -* ]]; then
+            _describe -t del_opts 'option' del_opts
+          else
+            _describe -t instances 'exit node' instances
+            _describe -t del_opts 'option' del_opts
+          fi
+          ;;
+      esac
+      ;;
+    lab-bucket)
+      if (( CURRENT == 3 )); then
+        _describe -t lab_subcmds 'lab-bucket subcommand' lab_subcmds
+        return
+      fi
+      case "${words[3]}" in
+        create)
+          local -a lab_create_opts
+          lab_create_opts=(
+            '--location=:US Always Free region (us-west1, us-central1, us-east1)'
+            '--expire-days=:Auto-delete objects after N days (default 30)'
+            '--no-expire:Disable object age auto-deletion'
+            '--bucket=:Explicit GCS bucket name'
+            '--project=:Explicit GCP lab project ID'
+            '--allow-paid-region:Allow non-US-Always-Free region'
+            '--help:Show help message'
+          )
+          _describe -t lab_create_opts 'option' lab_create_opts
+          ;;
+        list)
+          local -a lab_list_opts
+          lab_list_opts=(
+            '--project=:Explicit GCP lab project ID'
+            '--help:Show help message'
+          )
+          _describe -t lab_list_opts 'option' lab_list_opts
+          ;;
+        clean|delete)
+          local -a lab_rm_opts
+          lab_rm_opts=(
+            '--yes:Skip interactive confirmation prompt'
+            '--bucket=:Explicit GCS bucket name'
+            '--project=:Explicit GCP lab project ID'
+            '--help:Show help message'
+          )
+          _describe -t lab_rm_opts 'option' lab_rm_opts
+          ;;
+      esac
+      ;;
+  esac
+}
+
+_gsky "$@"
+EOF
+      ;;
+    bash)
+      cat <<'EOF'
+_gsky_completions() {
+  local cur prev cmd subcmd
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  cmd="${COMP_WORDS[1]:-}"
+  subcmd="${COMP_WORDS[2]:-}"
+
+  if [[ "$COMP_CWORD" -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "init status doctor budget relink deploy-killswitch exit-node lab-bucket completion" -- "$cur") )
+    return 0
+  fi
+
+  case "$cmd" in
+    budget)
+      if [[ "$COMP_CWORD" -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "500 900 3500 8800" -- "$cur") )
+      fi
+      ;;
+    completion)
+      if [[ "$COMP_CWORD" -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "zsh bash" -- "$cur") )
+      fi
+      ;;
+    exit-node)
+      if [[ "$COMP_CWORD" -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "list create start stop delete" -- "$cur") )
+        return 0
+      fi
+      case "$subcmd" in
+        create)
+          if [[ "$cur" == -* ]]; then
+            COMPREPLY=( $(compgen -W "--spot --zone= --region= --name= --machine-type= --disk-type= --advertise-tags= --tailscale-hostname= --help" -- "$cur") )
+          else
+            COMPREPLY=( $(compgen -W "us-west1 mumbai delhi singapore bangkok tokyo london frankfurt sydney --spot --zone= --name= --advertise-tags= --tailscale-hostname=" -- "$cur") )
+          fi
+          ;;
+        start|stop)
+          if [[ "$cur" == -* ]]; then
+            COMPREPLY=( $(compgen -W "--zone= --help" -- "$cur") )
+          else
+            COMPREPLY=( $(compgen -W "gc-exit-us-west1 gc-exit-mumbai gc-exit-delhi gc-exit-singapore gc-exit-bangkok gc-exit-tokyo gc-exit-london gc-exit-frankfurt gc-exit-sydney" -- "$cur") )
+          fi
+          ;;
+        delete)
+          if [[ "$cur" == -* ]]; then
+            COMPREPLY=( $(compgen -W "--yes --zone= --help" -- "$cur") )
+          else
+            COMPREPLY=( $(compgen -W "gc-exit-us-west1 gc-exit-mumbai gc-exit-delhi gc-exit-singapore gc-exit-bangkok gc-exit-tokyo gc-exit-london gc-exit-frankfurt gc-exit-sydney --yes" -- "$cur") )
+          fi
+          ;;
+      esac
+      ;;
+    lab-bucket)
+      if [[ "$COMP_CWORD" -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "create list clean delete" -- "$cur") )
+        return 0
+      fi
+      case "$subcmd" in
+        create)
+          COMPREPLY=( $(compgen -W "--location= --expire-days= --no-expire --bucket= --project= --allow-paid-region --help" -- "$cur") )
+          ;;
+        list)
+          COMPREPLY=( $(compgen -W "--project= --help" -- "$cur") )
+          ;;
+        clean|delete)
+          COMPREPLY=( $(compgen -W "--yes --bucket= --project= --help" -- "$cur") )
+          ;;
+      esac
+      ;;
+  esac
+}
+
+complete -F _gsky_completions gsky
+EOF
+      ;;
+    -h|--help|"")
+      cat <<'EOF'
+Usage:
+  gsky completion zsh     Output Zsh completion script
+  gsky completion bash    Output Bash completion script
+
+Install examples:
+  # Zsh (Homebrew macOS fpath):
+  gsky completion zsh > /opt/homebrew/share/zsh/site-functions/_gsky
+
+  # Bash:
+  eval "$(gsky completion bash)"
+EOF
+      ;;
+    *)
+      echo "Unsupported shell for completion: '$1' (expected 'zsh' or 'bash')." >&2
+      exit 1
+      ;;
+  esac
+}
+
 case "${1:-}" in
   init) shift; cmd_init "$@" ;;
   status) shift; cmd_status "$@" ;;
@@ -1559,6 +1839,7 @@ case "${1:-}" in
   deploy-killswitch) shift; cmd_deploy_killswitch "$@" ;;
   exit-node) shift; cmd_exit_node "$@" ;;
   lab-bucket) shift; cmd_lab_bucket "$@" ;;
+  completion) shift; cmd_completion "$@" ;;
   -h|--help|"") usage ;;
   *) echo "Unknown command: $1" >&2; usage >&2; exit 1 ;;
 esac
