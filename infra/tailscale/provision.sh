@@ -35,6 +35,8 @@ CUSTOM_NAME=""
 CUSTOM_MACHINE_TYPE=""
 CUSTOM_DISK_TYPE=""
 CUSTOM_TS_TAGS=""
+HAS_CUSTOM_TS_TAGS=0
+CUSTOM_TS_HOSTNAME=""
 USE_SPOT=0
 
 INSTANCE_NAME=""
@@ -45,6 +47,7 @@ BOOT_DISK_TYPE="$DEFAULT_BOOT_DISK_TYPE"
 BOOT_DISK_SIZE="$DEFAULT_BOOT_DISK_SIZE"
 PROVISIONING_MODEL="STANDARD"
 TAILSCALE_TAGS=""
+TAILSCALE_HOSTNAME=""
 ON_DEMAND=1
 IS_ALWAYS_FREE_US=0
 
@@ -53,9 +56,9 @@ usage() {
 Provision a Google Cloud Tailscale exit node in GSKY_INFRA_PROJECT.
 
 Usage:
-  ./infra/tailscale/provision.sh <profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS]
-  ./infra/tailscale/provision.sh --region=<profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS]
-  ./infra/tailscale/provision.sh --zone=<gcp-zone> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS]
+  ./infra/tailscale/provision.sh <profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS] [--tailscale-hostname=NAME]
+  ./infra/tailscale/provision.sh --region=<profile> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS] [--tailscale-hostname=NAME]
+  ./infra/tailscale/provision.sh --zone=<gcp-zone> [--name=SLUG] [--spot] [--machine-type=TYPE] [--disk-type=TYPE] [--advertise-tags=TAGS] [--tailscale-hostname=NAME]
 
 Built-in Profiles & City Aliases:
   us-west1  (alias: us)                   gc-exit-us-west1   us-west1-b              e2-micro      30GB pd-standard         Always Free (STANDARD only)
@@ -74,35 +77,33 @@ Arbitrary GCP Zone:
   --zone=europe-north1-a                  Defaults to e2-micro + 10GB pd-standard (gc-exit-europe-north1)
   --zone=europe-north1-a --name=finland   Overrides auto-name -> gc-exit-finland
 
-Convenience wrappers:
-  ./infra/tailscale/provision-us-west1.sh
-  ./infra/tailscale/provision-mumbai.sh [--spot]
-  ./infra/tailscale/provision-delhi.sh [--spot]
-
 Options:
-  --region=PROFILE       Select a built-in profile or city/region alias
-  --zone=ZONE            Provision in any valid GCP zone (default: e2-micro, 10GB pd-standard,
-                         STANDARD network tier, optional --spot)
-  --name=SLUG            Custom node name slug (produces gc-exit-<slug>; leading
-                         'gc-exit-' is accepted without duplicating the prefix)
-  --machine-type=TYPE    Override Compute Engine machine type (e.g. n4-highcpu-2 for
-                         4th-gen-only zones). Non-e2-micro overrides are rejected on us-west1.
-  --disk-type=TYPE       Override boot disk type (e.g. hyperdisk-balanced for N4/C4 VMs).
-                         Non-pd-standard overrides are rejected on us-west1.
-  --spot                 Use Spot VM pricing (--provisioning-model=SPOT, stop on preemption).
-                         Recommended for non-e2-micro nodes (e.g. bangkok) and ephemeral use;
-                         disallowed on the us-west1 profile to preserve Always Free eligibility.
-  --advertise-tags=TAGS  Optional comma-separated Tailscale ACL tags (e.g. tag:exit-node).
-                         Can also be set via TS_TAGS environment variable.
-  -h, --help             Show this help message
+  --region=PROFILE           Select a built-in profile or city/region alias
+  --zone=ZONE                Provision in any valid GCP zone (default: e2-micro, 10GB pd-standard,
+                             STANDARD network tier, optional --spot)
+  --name=SLUG                Custom node name slug (produces gc-exit-<slug>; leading
+                             'gc-exit-' is accepted without duplicating the prefix)
+  --machine-type=TYPE        Override Compute Engine machine type (e.g. n4-highcpu-2 for
+                             4th-gen-only zones). Non-e2-micro overrides are rejected on us-west1.
+  --disk-type=TYPE           Override boot disk type (e.g. hyperdisk-balanced for N4/C4 VMs).
+                             Non-pd-standard overrides are rejected on us-west1.
+  --spot                     Use Spot VM pricing (--provisioning-model=SPOT, stop on preemption).
+                             Recommended for non-e2-micro nodes (e.g. bangkok) and ephemeral use;
+                             disallowed on the us-west1 profile to preserve Always Free eligibility.
+  --advertise-tags=TAGS      Optional comma-separated Tailscale ACL tags (e.g. tag:exit-node).
+                             Precedence: --advertise-tags > TS_TAGS > GSKY_TAILSCALE_TAGS in config.env.
+                             Pass --advertise-tags="" or TS_TAGS="" to explicitly clear defaults.
+  --tailscale-hostname=NAME  Optional Tailscale node hostname passed to 'tailscale up --hostname'
+                             (e.g. gc-us-west1). Falls back to TS_HOSTNAME env var; defaults to VM name.
+  -h, --help                 Show this help message
 
 Cost note:
   Non-e2-micro nodes (such as bangkok's n4-highcpu-2 + hyperdisk-balanced) cost more per hour
   than e2-micro. Use --spot and delete them with 'gsky exit-node delete <name>' when finished.
 
 Configuration:
-  Reads GSKY_INFRA_PROJECT from the environment or ~/.config/gsky/config.env
-  (override config directory with GSKY_CONFIG_DIR).
+  Reads GSKY_INFRA_PROJECT and optional GSKY_TAILSCALE_TAGS from the environment or
+  ~/.config/gsky/config.env (override config directory with GSKY_CONFIG_DIR).
 
 Enrollment:
   Default: interactive one-time browser login over IAP SSH (no auth key required).
@@ -163,6 +164,14 @@ validate_gcp_token() {
   local value="$2"
   if [[ -z "$value" || ! "$value" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
     echo "Invalid $flag value: '$value'." >&2
+    exit 1
+  fi
+}
+
+validate_ts_hostname() {
+  local value="$1"
+  if [[ -z "$value" || ! "$value" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+    echo "Invalid --tailscale-hostname value: '$value' (expected lowercase DNS label, e.g. 'gc-us-west1')." >&2
     exit 1
   fi
 }
@@ -268,6 +277,7 @@ parse_args() {
         ;;
       --advertise-tags=*)
         CUSTOM_TS_TAGS="${1#--advertise-tags=}"
+        HAS_CUSTOM_TS_TAGS=1
         ;;
       --advertise-tags)
         if [[ $# -lt 2 ]]; then
@@ -276,6 +286,19 @@ parse_args() {
           exit 1
         fi
         CUSTOM_TS_TAGS="$2"
+        HAS_CUSTOM_TS_TAGS=1
+        shift
+        ;;
+      --tailscale-hostname=*)
+        CUSTOM_TS_HOSTNAME="${1#--tailscale-hostname=}"
+        ;;
+      --tailscale-hostname)
+        if [[ $# -lt 2 ]]; then
+          echo "Missing value for --tailscale-hostname" >&2
+          usage >&2
+          exit 1
+        fi
+        CUSTOM_TS_HOSTNAME="$2"
         shift
         ;;
       -*)
@@ -408,20 +431,63 @@ parse_args() {
     PROVISIONING_MODEL="STANDARD"
   fi
 
-  local raw_ts_tags="${CUSTOM_TS_TAGS:-${TS_TAGS:-}}"
-  if [[ -n "$raw_ts_tags" ]]; then
-    TAILSCALE_TAGS="$(normalize_ts_tags "$raw_ts_tags")"
+  if [[ -n "$CUSTOM_TS_TAGS" ]]; then
+    normalize_ts_tags "$CUSTOM_TS_TAGS" >/dev/null
+  fi
+
+  if [[ -n "$CUSTOM_TS_HOSTNAME" ]]; then
+    validate_ts_hostname "$CUSTOM_TS_HOSTNAME"
   fi
 }
 
-load_infra_project() {
-  if [[ -z "${GSKY_INFRA_PROJECT:-}" && -f "$CONFIG_FILE" ]]; then
+load_config() {
+  local has_env_infra=0 env_infra=""
+  local has_env_gsky_tags=0 env_gsky_tags=""
+  if [[ -n "${GSKY_INFRA_PROJECT+x}" ]]; then
+    has_env_infra=1
+    env_infra="$GSKY_INFRA_PROJECT"
+  fi
+  if [[ -n "${GSKY_TAILSCALE_TAGS+x}" ]]; then
+    has_env_gsky_tags=1
+    env_gsky_tags="$GSKY_TAILSCALE_TAGS"
+  fi
+
+  if [[ -f "$CONFIG_FILE" ]]; then
     # shellcheck disable=SC1090
     source "$CONFIG_FILE"
   fi
+
+  [[ "$has_env_infra" -eq 1 ]] && GSKY_INFRA_PROJECT="$env_infra"
+  [[ "$has_env_gsky_tags" -eq 1 ]] && GSKY_TAILSCALE_TAGS="$env_gsky_tags"
+
   if [[ -z "${GSKY_INFRA_PROJECT:-}" ]]; then
     echo "GSKY_INFRA_PROJECT is not set. Run 'gsky init' or export GSKY_INFRA_PROJECT." >&2
     exit 1
+  fi
+}
+
+resolve_tailscale_options() {
+  local raw_ts_tags=""
+  if [[ "$HAS_CUSTOM_TS_TAGS" -eq 1 ]]; then
+    raw_ts_tags="$CUSTOM_TS_TAGS"
+  elif [[ -n "${TS_TAGS+x}" ]]; then
+    raw_ts_tags="$TS_TAGS"
+  elif [[ -n "${GSKY_TAILSCALE_TAGS:-}" ]]; then
+    raw_ts_tags="$GSKY_TAILSCALE_TAGS"
+  fi
+
+  if [[ -n "$raw_ts_tags" ]]; then
+    TAILSCALE_TAGS="$(normalize_ts_tags "$raw_ts_tags")"
+  else
+    TAILSCALE_TAGS=""
+  fi
+
+  local raw_ts_hostname="${CUSTOM_TS_HOSTNAME:-${TS_HOSTNAME:-}}"
+  if [[ -n "$raw_ts_hostname" ]]; then
+    validate_ts_hostname "$raw_ts_hostname"
+    TAILSCALE_HOSTNAME="$raw_ts_hostname"
+  else
+    TAILSCALE_HOSTNAME=""
   fi
 }
 
@@ -568,6 +634,9 @@ EOF
 print_manual_enrollment() {
   local project="$1"
   local ts_up_cmd="sudo tailscale up --advertise-exit-node"
+  if [[ -n "$TAILSCALE_HOSTNAME" ]]; then
+    ts_up_cmd="$ts_up_cmd --hostname=$TAILSCALE_HOSTNAME"
+  fi
   if [[ -n "$TAILSCALE_TAGS" ]]; then
     ts_up_cmd="$ts_up_cmd --advertise-tags=$TAILSCALE_TAGS"
   fi
@@ -590,6 +659,9 @@ enroll_with_authkey() {
   SSH_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/gsky-ssh-err.XXXXXX")"
   local ssh_err="$SSH_ERR_FILE"
   local ts_up_flags="--advertise-exit-node"
+  if [[ -n "$TAILSCALE_HOSTNAME" ]]; then
+    ts_up_flags="$ts_up_flags --hostname=$TAILSCALE_HOSTNAME"
+  fi
   if [[ -n "$TAILSCALE_TAGS" ]]; then
     ts_up_flags="$ts_up_flags --advertise-tags=$TAILSCALE_TAGS"
   fi
@@ -674,7 +746,8 @@ EOF
 
 main() {
   parse_args "$@"
-  load_infra_project
+  load_config
+  resolve_tailscale_options
   local project="$GSKY_INFRA_PROJECT"
 
   ensure_compute_api "$project"

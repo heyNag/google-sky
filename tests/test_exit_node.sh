@@ -5,9 +5,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GSKY="$REPO_ROOT/cli/gsky"
 PROVISION="$REPO_ROOT/infra/tailscale/provision.sh"
-PROVISION_US="$REPO_ROOT/infra/tailscale/provision-us-west1.sh"
-PROVISION_MUMBAI="$REPO_ROOT/infra/tailscale/provision-mumbai.sh"
-PROVISION_DELHI="$REPO_ROOT/infra/tailscale/provision-delhi.sh"
 STARTUP="$REPO_ROOT/infra/tailscale/startup.sh"
 
 TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/gsky-exit-test.XXXXXX")"
@@ -502,16 +499,36 @@ PY
   LAST_STATE_DIR="$case_dir/state"
 }
 
+# --- Legacy convenience wrappers removed (clean single provisioner) ---
+for legacy in provision-us-west1.sh provision-mumbai.sh provision-delhi.sh; do
+  if [[ ! -e "$REPO_ROOT/infra/tailscale/$legacy" ]]; then
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: legacy wrapper should be removed: $legacy" >&2
+    FAIL=$((FAIL + 1))
+  fi
+done
+
 # --- Startup script sanity checks ---
 startup_src="$(cat "$STARTUP")"
 assert_contains "$startup_src" "net.ipv4.ip_forward = 1" "startup: enables IPv4 forwarding"
 assert_contains "$startup_src" "net.ipv6.conf.all.forwarding = 1" "startup: enables IPv6 forwarding"
 assert_contains "$startup_src" "curl -4 -fsSL --connect-timeout 15 --retry 5 --retry-delay 3 --retry-all-errors https://tailscale.com/install.sh | sh" "startup: hardened IPv4 curl download with timeout and retries"
 assert_contains "$startup_src" "systemctl enable --now tailscaled" "startup: enables tailscaled"
+assert_contains "$startup_src" "apt-get install -y -qq ethtool" "startup: installs ethtool best-effort on first boot"
+assert_contains "$startup_src" "rx-udp-gro-forwarding on rx-gro-list off" "startup: configures UDP GRO forwarding"
 assert_not_contains "$startup_src" "TS_AUTHKEY" "startup: never embeds TS_AUTHKEY in VM metadata"
+ts_line="$(grep -n 'systemctl enable --now tailscaled' "$STARTUP" | cut -d: -f1)"
+ethtool_line="$(grep -n 'apt-get install -y -qq ethtool' "$STARTUP" | cut -d: -f1)"
+assert_eq "$((ts_line < ethtool_line))" "1" "startup: installs ethtool after tailscaled is enabled"
+
+# --- Help output surfaces new flags ---
+help_out="$("$GSKY" exit-node --help)"
+assert_contains "$help_out" "--advertise-tags=TAGS" "exit-node help: documents --advertise-tags"
+assert_contains "$help_out" "--tailscale-hostname=NAME" "exit-node help: documents --tailscale-hostname"
 
 # --- Provisioning: fresh Always Free US exit node (interactive default) ---
-run_cmd "provision_fresh" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US"
+run_cmd "provision_fresh" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$PROVISION" us-west1
 assert_eq "$LAST_RC" "0" "provision_fresh: exit code 0"
 assert_eq "$LAST_ERR" "" "provision_fresh: empty stderr"
 assert_contains "$LAST_LOG" "services enable compute.googleapis.com --project=demo-infra" "provision_fresh: enables Compute Engine API"
@@ -539,23 +556,23 @@ assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-
 assert_not_contains "$LAST_OUT" "stop or delete it" "provision_fresh: Always Free US node does not print on-demand cost reminder"
 
 # --- Provisioning: US node rejects --spot and non-Always-Free overrides ---
-run_cmd "provision_us_spot_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --spot
+run_cmd "provision_us_spot_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION" us-west1 --spot
 assert_eq "$LAST_RC" "1" "provision_us_spot_rejected: exits 1"
 assert_contains "$LAST_ERR" "--spot is not allowed for us-west1" "provision_us_spot_rejected: explains Always Free rule"
 assert_eq "$LAST_LOG" "" "provision_us_spot_rejected: makes no gcloud calls"
 
-run_cmd "provision_us_mt_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --machine-type=n4-highcpu-2
+run_cmd "provision_us_mt_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION" us-west1 --machine-type=n4-highcpu-2
 assert_eq "$LAST_RC" "1" "provision_us_mt_rejected: exits 1"
 assert_contains "$LAST_ERR" "--machine-type=n4-highcpu-2 is not allowed for us-west1" "provision_us_mt_rejected: enforces e2-micro Always Free rule"
 assert_eq "$LAST_LOG" "" "provision_us_mt_rejected: makes no gcloud calls"
 
-run_cmd "provision_us_dt_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US" --disk-type=hyperdisk-balanced
+run_cmd "provision_us_dt_rejected" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION" us-west1 --disk-type=hyperdisk-balanced
 assert_eq "$LAST_RC" "1" "provision_us_dt_rejected: exits 1"
 assert_contains "$LAST_ERR" "--disk-type=hyperdisk-balanced is not allowed for us-west1" "provision_us_dt_rejected: enforces pd-standard Always Free rule"
 assert_eq "$LAST_LOG" "" "provision_us_dt_rejected: makes no gcloud calls"
 
 # --- Provisioning: Mumbai on-demand (standard & --spot) ---
-run_cmd "provision_mumbai_std" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_MUMBAI"
+run_cmd "provision_mumbai_std" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$PROVISION" mumbai
 assert_eq "$LAST_RC" "0" "provision_mumbai_std: exit code 0"
 assert_eq "$LAST_ERR" "" "provision_mumbai_std: empty stderr"
 assert_not_contains "$LAST_LOG" "firewall-rules create" "provision_mumbai_std: reuses existing tailscale-exit firewall rules"
@@ -574,7 +591,7 @@ assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-mumbai --project=demo-in
 assert_contains "$LAST_OUT" "gsky exit-node stop gc-exit-mumbai" "provision_mumbai_std: prints stop reminder"
 assert_contains "$LAST_OUT" "gsky exit-node delete gc-exit-mumbai" "provision_mumbai_std: prints delete reminder"
 
-run_cmd "provision_mumbai_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_MUMBAI" --spot
+run_cmd "provision_mumbai_spot" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION" mumbai --spot
 assert_eq "$LAST_RC" "0" "provision_mumbai_spot: exit code 0"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-mumbai" "provision_mumbai_spot: creates gc-exit-mumbai"
 assert_contains "$LAST_LOG" "--zone=asia-south1-b" "provision_mumbai_spot: uses asia-south1-b"
@@ -583,7 +600,7 @@ assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "provision_mumb
 assert_contains "$LAST_LOG" "--boot-disk-size=10GB" "provision_mumbai_spot: 10GB boot disk"
 
 # --- Provisioning: Delhi on-demand (standard & --spot, plus --region flag & TS_AUTHKEY) ---
-run_cmd "provision_delhi_std" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_DELHI"
+run_cmd "provision_delhi_std" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$PROVISION" delhi
 assert_eq "$LAST_RC" "0" "provision_delhi_std: exit code 0"
 assert_eq "$LAST_ERR" "" "provision_delhi_std: empty stderr"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-delhi" "provision_delhi_std: creates gc-exit-delhi"
@@ -711,7 +728,7 @@ run_cmd "provision_bad_profile" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PR
 assert_eq "$LAST_RC" "1" "provision_bad_profile: exits 1"
 assert_contains "$LAST_ERR" "Unknown exit-node profile: atlantis" "provision_bad_profile: prints clear error"
 
-run_cmd "provision_existing" "provision_existing" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$PROVISION_US"
+run_cmd "provision_existing" "provision_existing" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$PROVISION" us-west1
 assert_eq "$LAST_RC" "0" "provision_existing: exit code 0"
 assert_not_contains "$LAST_LOG" "services enable" "provision_existing: skips enabling Compute API"
 assert_not_contains "$LAST_LOG" "firewall-rules create" "provision_existing: skips existing firewall rules"
@@ -719,7 +736,7 @@ assert_not_contains "$LAST_LOG" "instances create" "provision_existing: skips ex
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node"' "provision_existing: still prints manual enrollment command"
 
 # --- Provisioning: optional TS_AUTHKEY retry behavior & fail-fast startup check ---
-run_cmd "provision_authkey" "provision_authkey" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION_US"
+run_cmd "provision_authkey" "provision_authkey" env -u GSKY_INFRA_PROJECT -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION" us-west1
 assert_eq "$LAST_RC" "0" "provision_authkey: exit code 0 after retry"
 assert_eq "$LAST_ERR" "" "provision_authkey: suppresses gcloud compute ssh stderr during normal boot retries"
 assert_contains "$LAST_OUT" "Waiting for gc-exit-us-west1 to finish booting SSH (attempt 1/3)..." "provision_authkey: prints clean single-line boot wait status"
@@ -734,25 +751,62 @@ assert_not_contains "$LAST_LOG" '$(cat "$key_file")' "provision_authkey: avoids 
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-mock-secret" "provision_authkey: TS_AUTHKEY streamed over stdin"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "2" "provision_authkey: retried after transient SSH failure"
 
-# --- Provisioning: optional --advertise-tags / TS_TAGS ---
-run_cmd "provision_advertise_tags_manual" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS "$PROVISION_US" --advertise-tags=tag:exit-node
+# --- Provisioning: optional --advertise-tags / TS_TAGS / GSKY_TAILSCALE_TAGS & --tailscale-hostname / TS_HOSTNAME ---
+run_cmd "provision_advertise_tags_manual" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$PROVISION" us-west1 --advertise-tags=tag:exit-node
 assert_eq "$LAST_RC" "0" "provision_advertise_tags_manual: exit code 0"
 assert_contains "$LAST_OUT" 'gcloud compute ssh gc-exit-us-west1 --project=demo-infra --zone=us-west1-b --tunnel-through-iap --command="sudo tailscale up --advertise-exit-node --advertise-tags=tag:exit-node"' "provision_advertise_tags_manual: prints --advertise-tags in manual enrollment command"
 
-run_cmd "provision_advertise_tags_authkey" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_TAGS TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=2 "$PROVISION_US" --advertise-tags=tag:exit-node
+run_cmd "provision_advertise_tags_authkey" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=2 "$PROVISION" us-west1 --advertise-tags=tag:exit-node
 assert_eq "$LAST_RC" "0" "provision_advertise_tags_authkey: exit code 0"
 # shellcheck disable=SC2016
 assert_contains "$LAST_LOG" 'sudo tailscale up --advertise-exit-node --advertise-tags=tag:exit-node --auth-key="file:$key_file"' "provision_advertise_tags_authkey: passes --advertise-tags and file: auth key over IAP SSH"
 
-run_cmd "create_ts_tags_env_normalized" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY TS_TAGS="exit-node,us" "$GSKY" exit-node create us-west1
+run_cmd "create_ts_tags_env_normalized" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_TAGS="exit-node,us" "$GSKY" exit-node create us-west1
 assert_eq "$LAST_RC" "0" "create_ts_tags_env_normalized: exit code 0"
 assert_contains "$LAST_OUT" '--command="sudo tailscale up --advertise-exit-node --advertise-tags=tag:exit-node,tag:us"' "create_ts_tags_env_normalized: normalizes TS_TAGS entries with tag: prefix"
 
-run_cmd "provision_bad_advertise_tags" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_TAGS "$PROVISION_US" --advertise-tags="tag:bad;id"
+run_cmd "provision_bad_advertise_tags" "provision_fresh" env -u GSKY_INFRA_PROJECT -u TS_TAGS "$PROVISION" us-west1 --advertise-tags="tag:bad;id"
 assert_eq "$LAST_RC" "1" "provision_bad_advertise_tags: exits 1"
 assert_contains "$LAST_ERR" "Invalid --advertise-tags value" "provision_bad_advertise_tags: rejects invalid tag characters"
 
-run_cmd "provision_authkey_all_fail" "provision_authkey_all_fail" env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION_US"
+run_cmd "create_ts_hostname_and_tags_manual" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$GSKY" exit-node create us-west1 --tailscale-hostname=gc-us-west1 --advertise-tags=tag:exit-node
+assert_eq "$LAST_RC" "0" "create_ts_hostname_and_tags_manual: exit code 0"
+assert_contains "$LAST_OUT" '--command="sudo tailscale up --advertise-exit-node --hostname=gc-us-west1 --advertise-tags=tag:exit-node"' "create_ts_hostname_and_tags_manual: includes --hostname and --advertise-tags"
+
+run_cmd "create_ts_hostname_space_authkey" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_TAGS -u GSKY_TAILSCALE_TAGS TS_HOSTNAME="gc-ignored" TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create mumbai --tailscale-hostname gc-mumbai --advertise-tags=tag:exit-node
+assert_eq "$LAST_RC" "0" "create_ts_hostname_space_authkey: exit code 0"
+# shellcheck disable=SC2016
+assert_contains "$LAST_LOG" 'sudo tailscale up --advertise-exit-node --hostname=gc-mumbai --advertise-tags=tag:exit-node --auth-key="file:$key_file"' "create_ts_hostname_space_authkey: CLI --tailscale-hostname beats TS_HOSTNAME over IAP SSH"
+
+run_cmd "create_ts_hostname_env_fallback" "provision_reuse_fw" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u GSKY_TAILSCALE_TAGS TS_HOSTNAME="gc-delhi" "$GSKY" exit-node create delhi
+assert_eq "$LAST_RC" "0" "create_ts_hostname_env_fallback: exit code 0"
+assert_contains "$LAST_OUT" '--command="sudo tailscale up --advertise-exit-node --hostname=gc-delhi"' "create_ts_hostname_env_fallback: uses TS_HOSTNAME fallback"
+
+run_cmd "provision_bad_ts_hostname" "provision_fresh" env -u GSKY_INFRA_PROJECT "$PROVISION" us-west1 --tailscale-hostname="BAD_HOST!"
+assert_eq "$LAST_RC" "1" "provision_bad_ts_hostname: exits 1"
+assert_contains "$LAST_ERR" "Invalid --tailscale-hostname value" "provision_bad_ts_hostname: rejects invalid hostname"
+
+# Verify config.env GSKY_TAILSCALE_TAGS loads even when GSKY_INFRA_PROJECT is exported in env,
+# and verify precedence (--advertise-tags > TS_TAGS > GSKY_TAILSCALE_TAGS) and explicit opt-out.
+cfg_tags_dir="$TMP_ROOT/config_tags_precedence"
+setup_mock_env "$cfg_tags_dir"
+mkdir -p "$cfg_tags_dir/state"
+echo 'GSKY_TAILSCALE_TAGS="tag:exit-node"' >> "$cfg_tags_dir/config/config.env"
+
+cfg_out="$(PATH="$cfg_tags_dir/bin:$PATH" GSKY_CONFIG_DIR="$cfg_tags_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$cfg_tags_dir/gcloud.log" MOCK_STATE_DIR="$cfg_tags_dir/state" env -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS GSKY_INFRA_PROJECT="override-infra" "$PROVISION" us-west1)"
+assert_contains "$cfg_out" "--project=override-infra" "config_tags_env_infra: preserves exported GSKY_INFRA_PROJECT"
+assert_contains "$cfg_out" '--command="sudo tailscale up --advertise-exit-node --advertise-tags=tag:exit-node"' "config_tags_env_infra: still loads GSKY_TAILSCALE_TAGS from config.env when GSKY_INFRA_PROJECT is exported"
+
+cfg_env_clear_out="$(PATH="$cfg_tags_dir/bin:$PATH" GSKY_CONFIG_DIR="$cfg_tags_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$cfg_tags_dir/gcloud.log" MOCK_STATE_DIR="$cfg_tags_dir/state" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_TAGS="" "$PROVISION" us-west1)"
+assert_not_contains "$cfg_env_clear_out" "--advertise-tags" "config_tags_clear_env: empty TS_TAGS clears GSKY_TAILSCALE_TAGS"
+
+cfg_cli_clear_out="$(PATH="$cfg_tags_dir/bin:$PATH" GSKY_CONFIG_DIR="$cfg_tags_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$cfg_tags_dir/gcloud.log" MOCK_STATE_DIR="$cfg_tags_dir/state" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$PROVISION" us-west1 --advertise-tags="")"
+assert_not_contains "$cfg_cli_clear_out" "--advertise-tags" "config_tags_clear_cli: empty --advertise-tags clears GSKY_TAILSCALE_TAGS"
+
+cfg_cli_win_out="$(PATH="$cfg_tags_dir/bin:$PATH" GSKY_CONFIG_DIR="$cfg_tags_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$cfg_tags_dir/gcloud.log" MOCK_STATE_DIR="$cfg_tags_dir/state" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_TAGS="tag:from-env" "$PROVISION" us-west1 --advertise-tags=tag:from-cli)"
+assert_contains "$cfg_cli_win_out" "--advertise-tags=tag:from-cli" "config_tags_precedence: --advertise-tags beats TS_TAGS and GSKY_TAILSCALE_TAGS"
+
+run_cmd "provision_authkey_all_fail" "provision_authkey_all_fail" env -u GSKY_INFRA_PROJECT -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION" us-west1
 assert_eq "$LAST_RC" "1" "provision_authkey_all_fail: exits 1 after exhausting retries"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_attempts")" "3" "provision_authkey_all_fail: attempted all 3 retries"
 assert_contains "$LAST_OUT" "Waiting for gc-exit-us-west1 to finish booting SSH (attempt 1/3)..." "provision_authkey_all_fail: printed clean status for attempt 1"
@@ -770,7 +824,7 @@ assert_contains "$LAST_ERR" "curl: (28) Connection timed out" "provision_authkey
 
 # --- Provisioning: missing config/project fails cleanly ---
 missing_rc=0
-missing_err="$(env -u GSKY_INFRA_PROJECT GSKY_CONFIG_DIR="$TMP_ROOT/nonexistent" "$PROVISION_US" 2>&1 >/dev/null)" || missing_rc=$?
+missing_err="$(env -u GSKY_INFRA_PROJECT GSKY_CONFIG_DIR="$TMP_ROOT/nonexistent" "$PROVISION" us-west1 2>&1 >/dev/null)" || missing_rc=$?
 assert_eq "$missing_rc" "1" "provision_missing_config: exits 1"
 assert_contains "$missing_err" "GSKY_INFRA_PROJECT is not set" "provision_missing_config: prints clear error"
 
@@ -914,8 +968,8 @@ assert_not_contains "$LAST_OUT" "Select an exit node to delete" "delete_non_tty_
 
 # --- Interactive TTY picker: gsky exit-node create ---
 run_cmd_pty "pty_create_us_west1" "provision_reuse_fw" \
-  $'Location [1-10, q to cancel]:|1\nOptional Tailscale auth key|' \
-  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
+  $'Location [1-10, q to cancel]:|1\nOptional Tailscale hostname|\nOptional Tailscale ACL tags|\nOptional Tailscale auth key|' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$GSKY" exit-node create
 assert_eq "$LAST_RC" "0" "pty_create_us_west1: exit code 0"
 assert_contains "$LAST_OUT" "1) us-west1" "pty_create_us_west1: shows us-west1"
 assert_contains "$LAST_OUT" "5) bangkok" "pty_create_us_west1: shows bangkok"
@@ -927,8 +981,8 @@ assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "pty_create_us_west1
 assert_not_contains "$LAST_LOG" "compute ssh" "pty_create_us_west1: skips authkey SSH when user presses Enter"
 
 run_cmd_pty "pty_create_bangkok_default_spot_silent_key" "provision_reuse_fw" \
-  $'Location [1-10, q to cancel]: |5\nSpot (recommended) [default: 2]: |\nSILENT:browser login): |tskey-auth-pty-secret' \
-  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
+  $'Location [1-10, q to cancel]: |5\nSpot (recommended) [default: 2]: |\nOptional Tailscale hostname|gc-bangkok\nOptional Tailscale ACL tags|tag:exit-node\nSILENT:browser login): |tskey-auth-pty-secret' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
 assert_eq "$LAST_RC" "0" "pty_create_bangkok_default_spot_silent_key: exit code 0"
 assert_contains "$LAST_OUT" "[default: 2]" "pty_create_bangkok_default_spot_silent_key: explicitly displays [default: 2]"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-bangkok" "pty_create_bangkok_default_spot_silent_key: creates gc-exit-bangkok"
@@ -937,23 +991,39 @@ assert_contains "$LAST_LOG" "--machine-type=n4-highcpu-2" "pty_create_bangkok_de
 assert_contains "$LAST_LOG" "--boot-disk-type=hyperdisk-balanced" "pty_create_bangkok_default_spot_silent_key: uses hyperdisk-balanced"
 assert_contains "$LAST_LOG" "--provisioning-model=SPOT" "pty_create_bangkok_default_spot_silent_key: defaults bangkok to Spot on Enter"
 assert_contains "$LAST_LOG" "--instance-termination-action=STOP" "pty_create_bangkok_default_spot_silent_key: sets STOP on preemption"
+assert_contains "$LAST_LOG" "--hostname=gc-bangkok --advertise-tags=tag:exit-node" "pty_create_bangkok_default_spot_silent_key: passes prompted hostname and tags"
 assert_not_contains "$LAST_OUT" "tskey-auth-pty-secret" "pty_create_bangkok_default_spot_silent_key: read -rs does not echo auth key to PTY"
 assert_not_contains "$LAST_LOG" "tskey-auth-pty-secret" "pty_create_bangkok_default_spot_silent_key: auth key never leaks to gcloud argv"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-pty-secret" "pty_create_bangkok_default_spot_silent_key: passes prompted auth key to provision.sh"
 
 run_cmd_pty "pty_create_mumbai_default_std_env_key" "provision_reuse_fw" \
   $'Location [1-10, q to cancel]:|2\n[1] Standard, [2] Spot [default: 1]:|' \
-  env -u GSKY_INFRA_PROJECT TS_AUTHKEY="tskey-auth-env-preset" GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
+  env -u GSKY_INFRA_PROJECT -u GSKY_TAILSCALE_TAGS TS_HOSTNAME="gc-mumbai" TS_TAGS="tag:exit-node" TS_AUTHKEY="tskey-auth-env-preset" GSKY_SSH_RETRY_DELAY=0 "$GSKY" exit-node create
 assert_eq "$LAST_RC" "0" "pty_create_mumbai_default_std_env_key: exit code 0"
 assert_contains "$LAST_OUT" "[default: 1]" "pty_create_mumbai_default_std_env_key: explicitly displays [default: 1]"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-mumbai" "pty_create_mumbai_default_std_env_key: creates gc-exit-mumbai"
 assert_contains "$LAST_LOG" "--provisioning-model=STANDARD" "pty_create_mumbai_default_std_env_key: defaults e2-micro region to Standard on Enter"
+assert_not_contains "$LAST_OUT" "Optional Tailscale hostname" "pty_create_mumbai_default_std_env_key: skips hostname prompt when TS_HOSTNAME set"
+assert_not_contains "$LAST_OUT" "Tailscale ACL tags" "pty_create_mumbai_default_std_env_key: skips tags prompt when TS_TAGS set"
 assert_not_contains "$LAST_OUT" "Optional Tailscale auth key" "pty_create_mumbai_default_std_env_key: skips authkey prompt when TS_AUTHKEY already set in env"
+assert_contains "$LAST_LOG" "--hostname=gc-mumbai --advertise-tags=tag:exit-node" "pty_create_mumbai_default_std_env_key: uses env TS_HOSTNAME and TS_TAGS"
 assert_eq "$(cat "$LAST_STATE_DIR/ssh_stdin.txt")" "tskey-auth-env-preset" "pty_create_mumbai_default_std_env_key: uses env TS_AUTHKEY"
 
+run_cmd_pty "pty_create_default_config_tags_keep" "provision_reuse_fw" \
+  $'Location [1-10, q to cancel]:|1\nOptional Tailscale hostname|gc-us-west1\n[default: tag:exit-node, Enter to keep|\nOptional Tailscale auth key|' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME GSKY_TAILSCALE_TAGS="tag:exit-node" "$GSKY" exit-node create
+assert_eq "$LAST_RC" "0" "pty_create_default_config_tags_keep: exit code 0"
+assert_contains "$LAST_OUT" '--command="sudo tailscale up --advertise-exit-node --hostname=gc-us-west1 --advertise-tags=tag:exit-node"' "pty_create_default_config_tags_keep: keeps default GSKY_TAILSCALE_TAGS on Enter"
+
+run_cmd_pty "pty_create_default_config_tags_opt_out" "provision_reuse_fw" \
+  $'Location [1-10, q to cancel]:|1\nOptional Tailscale hostname|\n[default: tag:exit-node, Enter to keep|-\nOptional Tailscale auth key|' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME GSKY_TAILSCALE_TAGS="tag:exit-node" "$GSKY" exit-node create
+assert_eq "$LAST_RC" "0" "pty_create_default_config_tags_opt_out: exit code 0"
+assert_not_contains "$LAST_OUT" "--advertise-tags" "pty_create_default_config_tags_opt_out: '-' opts out of GSKY_TAILSCALE_TAGS"
+
 run_cmd_pty "pty_create_custom_zone" "provision_reuse_fw" \
-  $'Location [1-10, q to cancel]:|10\nGCP zone|europe-north1-a\nOptional city/name slug|finland\n[1] Standard, [2] Spot [default: 1]:|2\nOptional Tailscale auth key|' \
-  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY "$GSKY" exit-node create
+  $'Location [1-10, q to cancel]:|10\nGCP zone|europe-north1-a\nOptional city/name slug|finland\n[1] Standard, [2] Spot [default: 1]:|2\nOptional Tailscale hostname|\nOptional Tailscale ACL tags|\nOptional Tailscale auth key|' \
+  env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS "$GSKY" exit-node create
 assert_eq "$LAST_RC" "0" "pty_create_custom_zone: exit code 0"
 assert_contains "$LAST_LOG" "compute instances create gc-exit-finland" "pty_create_custom_zone: creates gc-exit-finland"
 assert_contains "$LAST_LOG" "--zone=europe-north1-a" "pty_create_custom_zone: uses europe-north1-a"

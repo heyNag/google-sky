@@ -38,6 +38,7 @@ gsky — Account-agnostic personal Google Cloud control plane CLI
 Usage:
   gsky init                                  Configure billing account, budget ID, and projects locally
   gsky status                                Show active gcloud config, budget, linked projects, and idle-resource audit
+  gsky doctor                                Verify local config, kill-switch APIs, Pub/Sub topic, SA, IAM, budget link, and function (read-only)
   gsky budget [AMOUNT]                       Show current budget or update it (e.g. gsky budget 900)
   gsky relink                                Relink all configured projects to your billing account
   gsky deploy-killswitch                     Deploy platform/stop-billing to your infra project
@@ -128,7 +129,6 @@ audit_project_vms() {
 
   if gcloud compute instances list \
     --project="$project" \
-    --filter="status=(RUNNING,PROVISIONING,STAGING)" \
     --format="value[separator=\"${tab}\"](name,zone.basename(),machineType.basename(),status,networkInterfaces[].accessConfigs[0].natIP.notnull().list())" \
     --quiet >"$raw" 2>"$err"; then
     if [[ -s "$raw" ]]; then
@@ -144,6 +144,34 @@ audit_project_vms() {
     : > "$proj_dir/skip_compute"
   else
     printf '%s (compute instances): %s\n' "$project" "$(extract_error_summary "$err")" >> "$proj_dir/warnings_vms.txt"
+  fi
+}
+
+audit_project_disks() {
+  local project="$1"
+  local proj_dir="$2"
+  local raw="$proj_dir/disks.raw"
+  local err="$proj_dir/disks.err"
+  local tab=$'\t'
+
+  if gcloud compute disks list \
+    --project="$project" \
+    --format="value[separator=\"${tab}\"](name,zone.basename(),region.basename(),sizeGb,type.basename(),status,users[0].basename())" \
+    --quiet >"$raw" 2>"$err"; then
+    if [[ -s "$raw" ]]; then
+      awk -F'\t' -v proj="$project" 'NF > 0 && $1 != "" {
+        loc = ($2 != "" ? $2 : ($3 != "" ? $3 : "-"))
+        size = ($4 != "" ? $4 : "-")
+        dtype = ($5 != "" ? $5 : "-")
+        status = ($6 != "" ? $6 : "-")
+        attached = ($7 != "" ? $7 : "-")
+        printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", proj, $1, loc, size, dtype, status, attached
+      }' "$raw" > "$proj_dir/disks.tsv"
+    fi
+  elif is_api_disabled_error "$err"; then
+    : > "$proj_dir/skip_compute"
+  else
+    printf '%s (compute disks): %s\n' "$project" "$(extract_error_summary "$err")" >> "$proj_dir/warnings_disks.txt"
   fi
 }
 
@@ -281,6 +309,8 @@ audit_project() {
   if [[ "$check_compute" -eq 1 ]]; then
     audit_project_vms "$project" "$proj_dir" &
     sub_pids+=("$!")
+    audit_project_disks "$project" "$proj_dir" &
+    sub_pids+=("$!")
     audit_project_ips "$project" "$proj_dir" &
     sub_pids+=("$!")
   fi
@@ -328,6 +358,8 @@ cmd_init() {
   read -r -p "All managed Project IDs (comma-separated): " projects
   read -r -p "Region for stop-billing [asia-south1]: " region
   region="${region:-asia-south1}"
+  read -r -p "Default Tailscale ACL tags (optional, e.g. tag:exit-node) []: " tailscale_tags
+  tailscale_tags="$(trim "$tailscale_tags")"
 
   cat > "$CONFIG_FILE" <<EOF
 GSKY_BILLING_ACCOUNT="$billing_id"
@@ -337,6 +369,7 @@ GSKY_INFRA_PROJECT="$infra_project"
 GSKY_PROJECTS="$projects"
 GSKY_REGION="$region"
 GSKY_INFRA_CUTOFF_MULTIPLIER="1.2"
+GSKY_TAILSCALE_TAGS="$tailscale_tags"
 EOF
   chmod 600 "$CONFIG_FILE"
   echo "Saved config to $CONFIG_FILE (mode 600)."
@@ -420,11 +453,13 @@ cmd_status() {
   echo "=== Idle-Resource Audit ($total $project_word) ==="
 
   local all_vms="$GSKY_TMPDIR/all_vms.tsv"
+  local all_disks="$GSKY_TMPDIR/all_disks.tsv"
   local all_run="$GSKY_TMPDIR/all_run.tsv"
   local all_ips="$GSKY_TMPDIR/all_ips.tsv"
   local all_buckets="$GSKY_TMPDIR/all_buckets.tsv"
   local all_warnings="$GSKY_TMPDIR/all_warnings.txt"
   : > "$all_vms"
+  : > "$all_disks"
   : > "$all_run"
   : > "$all_ips"
   : > "$all_buckets"
@@ -438,22 +473,28 @@ cmd_status() {
   for ((i = 0; i < total; i++)); do
     proj_dir="$GSKY_TMPDIR/p_$i"
     [[ -s "$proj_dir/vms.tsv" ]] && cat "$proj_dir/vms.tsv" >> "$all_vms"
+    [[ -s "$proj_dir/disks.tsv" ]] && cat "$proj_dir/disks.tsv" >> "$all_disks"
     [[ -s "$proj_dir/run.tsv" ]] && cat "$proj_dir/run.tsv" >> "$all_run"
     [[ -s "$proj_dir/ips.tsv" ]] && cat "$proj_dir/ips.tsv" >> "$all_ips"
     [[ -s "$proj_dir/buckets.tsv" ]] && cat "$proj_dir/buckets.tsv" >> "$all_buckets"
     [[ -f "$proj_dir/skip_compute" ]] && skip_compute=$((skip_compute + 1))
     [[ -f "$proj_dir/skip_run" ]] && skip_run=$((skip_run + 1))
     [[ -f "$proj_dir/skip_storage" ]] && skip_storage=$((skip_storage + 1))
-    for wf in "$proj_dir/warnings.txt" "$proj_dir/warnings_vms.txt" "$proj_dir/warnings_run.txt" "$proj_dir/warnings_ips.txt" "$proj_dir/warnings_buckets.txt"; do
+    for wf in "$proj_dir/warnings.txt" "$proj_dir/warnings_vms.txt" "$proj_dir/warnings_disks.txt" "$proj_dir/warnings_run.txt" "$proj_dir/warnings_ips.txt" "$proj_dir/warnings_buckets.txt"; do
       [[ -s "$wf" ]] && cat "$wf" >> "$all_warnings"
     done
   done
 
   local tab=$'\t'
   print_audit_section \
-    "Running Compute Engine VMs" \
+    "Compute Engine VMs" \
     "PROJECT${tab}NAME${tab}ZONE${tab}MACHINE_TYPE${tab}STATUS${tab}EXTERNAL_IP" \
     "$all_vms" "$skip_compute" "$total" "compute.googleapis.com"
+
+  print_audit_section \
+    "Compute Disks" \
+    "PROJECT${tab}NAME${tab}LOCATION${tab}SIZE_GB${tab}TYPE${tab}STATUS${tab}ATTACHED_TO" \
+    "$all_disks" "$skip_compute" "$total" "compute.googleapis.com"
 
   print_audit_section \
     "Cloud Run Services (min-instances > 0)" \
@@ -475,6 +516,291 @@ cmd_status() {
     echo "-- Audit Warnings --"
     cat "$all_warnings"
   fi
+}
+
+doctor_write_result() {
+  local out_file="$1"
+  local level="$2"
+  local msg="$3"
+  printf '%s\t%s\n' "$level" "$msg" > "$out_file"
+}
+
+doctor_check_apis() {
+  local out_file="$1"
+  local raw="$GSKY_TMPDIR/doctor_apis.raw"
+  local err="$GSKY_TMPDIR/doctor_apis.err"
+  local required_apis=(
+    cloudbilling.googleapis.com
+    cloudbuild.googleapis.com
+    cloudfunctions.googleapis.com
+    eventarc.googleapis.com
+    run.googleapis.com
+    pubsub.googleapis.com
+    artifactregistry.googleapis.com
+  )
+
+  if ! gcloud services list --enabled \
+    --project="$GSKY_INFRA_PROJECT" \
+    --format="value(config.name)" \
+    --quiet >"$raw" 2>"$err"; then
+    doctor_write_result "$out_file" "FAIL" "Infra APIs ($GSKY_INFRA_PROJECT): $(extract_error_summary "$err")"
+    return 0
+  fi
+
+  local missing=()
+  local api
+  for api in "${required_apis[@]}"; do
+    if ! grep -Fxq "$api" "$raw"; then
+      missing+=("$api")
+    fi
+  done
+
+  if [[ "${#missing[@]}" -eq 0 ]]; then
+    doctor_write_result "$out_file" "OK" "Infra APIs ($GSKY_INFRA_PROJECT): all ${#required_apis[@]} required kill-switch APIs enabled"
+  else
+    doctor_write_result "$out_file" "FAIL" "Infra APIs ($GSKY_INFRA_PROJECT): missing ${missing[*]}"
+  fi
+}
+
+doctor_check_topic() {
+  local out_file="$1"
+  local raw="$GSKY_TMPDIR/doctor_topic.raw"
+  local err="$GSKY_TMPDIR/doctor_topic.err"
+  local expected="projects/${GSKY_INFRA_PROJECT}/topics/billing-alerts"
+
+  if gcloud pubsub topics describe billing-alerts \
+    --project="$GSKY_INFRA_PROJECT" \
+    --format="value(name)" \
+    --quiet >"$raw" 2>"$err"; then
+    local topic_name
+    topic_name="$(trim "$(head -n 1 "$raw" 2>/dev/null || true)")"
+    doctor_write_result "$out_file" "OK" "Pub/Sub topic: ${topic_name:-$expected}"
+  else
+    doctor_write_result "$out_file" "FAIL" "Pub/Sub topic ($expected): $(extract_error_summary "$err")"
+  fi
+}
+
+doctor_check_sa() {
+  local out_file="$1"
+  local sa="$2"
+  local raw="$GSKY_TMPDIR/doctor_sa.raw"
+  local err="$GSKY_TMPDIR/doctor_sa.err"
+
+  if gcloud iam service-accounts describe "$sa" \
+    --project="$GSKY_INFRA_PROJECT" \
+    --format="value(email)" \
+    --quiet >"$raw" 2>"$err"; then
+    doctor_write_result "$out_file" "OK" "Service account: $sa"
+  else
+    doctor_write_result "$out_file" "FAIL" "Service account ($sa): $(extract_error_summary "$err")"
+  fi
+}
+
+doctor_check_billing_iam() {
+  local out_file="$1"
+  local sa="$2"
+  local raw="$GSKY_TMPDIR/doctor_iam.raw"
+  local err="$GSKY_TMPDIR/doctor_iam.err"
+
+  if ! gcloud billing accounts get-iam-policy "$GSKY_BILLING_ACCOUNT" \
+    --flatten="bindings[].members" \
+    --filter="bindings.role=roles/billing.admin" \
+    --format="value(bindings.members)" \
+    --quiet >"$raw" 2>"$err"; then
+    doctor_write_result "$out_file" "WARN" "Billing account IAM ($GSKY_BILLING_ACCOUNT): unable to inspect ($(extract_error_summary "$err"))"
+    return 0
+  fi
+
+  if grep -Fxq "serviceAccount:${sa}" "$raw"; then
+    doctor_write_result "$out_file" "OK" "Billing account IAM: $sa has roles/billing.admin on $GSKY_BILLING_ACCOUNT"
+  else
+    doctor_write_result "$out_file" "FAIL" "Billing account IAM: $sa lacks roles/billing.admin on $GSKY_BILLING_ACCOUNT"
+  fi
+}
+
+doctor_check_budget() {
+  local out_file="$1"
+  local raw="$GSKY_TMPDIR/doctor_budget.raw"
+  local err="$GSKY_TMPDIR/doctor_budget.err"
+  local expected_topic="projects/${GSKY_INFRA_PROJECT}/topics/billing-alerts"
+  local tab=$'\t'
+
+  if ! gcloud billing budgets describe "$GSKY_BUDGET_ID" \
+    --billing-account="$GSKY_BILLING_ACCOUNT" \
+    --format="value[separator=\"${tab}\"](displayName,notificationsRule.pubsubTopic)" \
+    --quiet >"$raw" 2>"$err"; then
+    doctor_write_result "$out_file" "FAIL" "Monthly budget ($GSKY_BUDGET_ID): $(extract_error_summary "$err")"
+    return 0
+  fi
+
+  local bname="" btopic=""
+  IFS=$'\t' read -r bname btopic < "$raw" || true
+  bname="$(trim "${bname:-$GSKY_BUDGET_ID}")"
+  btopic="$(trim "${btopic:-}")"
+
+  if [[ "$btopic" == "$expected_topic" ]]; then
+    doctor_write_result "$out_file" "OK" "Monthly budget ($bname): linked to $btopic"
+  elif [[ -z "$btopic" ]]; then
+    doctor_write_result "$out_file" "FAIL" "Monthly budget ($bname): not linked to Pub/Sub topic (expected $expected_topic)"
+  else
+    doctor_write_result "$out_file" "FAIL" "Monthly budget ($bname): linked to '$btopic' (expected $expected_topic)"
+  fi
+}
+
+doctor_check_function() {
+  local out_file="$1"
+  local sa="$2"
+  local region="$3"
+  local raw="$GSKY_TMPDIR/doctor_fn.raw"
+  local err="$GSKY_TMPDIR/doctor_fn.err"
+  local expected_topic="projects/${GSKY_INFRA_PROJECT}/topics/billing-alerts"
+  local tab=$'\t'
+
+  if ! gcloud functions describe stop-billing \
+    --v2 \
+    --region="$region" \
+    --project="$GSKY_INFRA_PROJECT" \
+    --format="value[separator=\"${tab}\"](state,serviceConfig.serviceAccountEmail,eventTrigger.pubsubTopic)" \
+    --quiet >"$raw" 2>"$err"; then
+    doctor_write_result "$out_file" "FAIL" "Kill-switch function (stop-billing in $region): $(extract_error_summary "$err")"
+    return 0
+  fi
+
+  local state="" fn_sa="" fn_topic=""
+  IFS=$'\t' read -r state fn_sa fn_topic < "$raw" || true
+  state="$(trim "${state:-}")"
+  fn_sa="$(trim "${fn_sa:-}")"
+  fn_topic="$(trim "${fn_topic:-}")"
+
+  local issues=()
+  [[ "$state" != "ACTIVE" ]] && issues+=("state=${state:-unknown}, expected ACTIVE")
+  [[ "$fn_sa" != "$sa" ]] && issues+=("serviceAccount=${fn_sa:-unset}, expected $sa")
+  [[ "$fn_topic" != "$expected_topic" ]] && issues+=("pubsubTopic=${fn_topic:-unset}, expected $expected_topic")
+
+  if [[ "${#issues[@]}" -eq 0 ]]; then
+    doctor_write_result "$out_file" "OK" "Kill-switch function (stop-billing in $region): ACTIVE, SA=$sa, topic=$expected_topic"
+  else
+    local joined
+    joined="$(IFS='; '; echo "${issues[*]}")"
+    doctor_write_result "$out_file" "FAIL" "Kill-switch function (stop-billing in $region): $joined"
+  fi
+}
+
+cmd_doctor() {
+  if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    cat <<'EOF'
+Usage:
+  gsky doctor    Verify local config, kill-switch APIs, Pub/Sub topic, SA, IAM, budget link, and function (read-only)
+EOF
+    return 0
+  fi
+  if [[ $# -gt 0 ]]; then
+    echo "Unexpected argument: $1" >&2
+    usage >&2
+    exit 1
+  fi
+
+  local ok_count=0
+  local warn_count=0
+  local fail_count=0
+
+  echo "=== gsky doctor (read-only) ==="
+
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "[FAIL] Local config: $CONFIG_FILE not found (run: gsky init)"
+    fail_count=$((fail_count + 1))
+    echo ""
+    echo "Summary: ${ok_count} ok, ${warn_count} warn, ${fail_count} fail"
+    return 1
+  fi
+
+  local perms=""
+  perms="$(stat -L -f '%Lp' "$CONFIG_FILE" 2>/dev/null || stat -L -c '%a' "$CONFIG_FILE" 2>/dev/null || true)"
+  if [[ "$perms" == "600" ]]; then
+    echo "[OK]   Config permissions: $CONFIG_FILE is mode 600"
+    ok_count=$((ok_count + 1))
+  else
+    echo "[WARN] Config permissions: $CONFIG_FILE is mode ${perms:-unknown} (recommended: chmod 600 \"$CONFIG_FILE\")"
+    warn_count=$((warn_count + 1))
+  fi
+
+  # shellcheck disable=SC1090
+  source "$CONFIG_FILE"
+
+  local missing_vars=()
+  [[ -z "${GSKY_BILLING_ACCOUNT:-}" ]] && missing_vars+=("GSKY_BILLING_ACCOUNT")
+  [[ -z "${GSKY_BUDGET_ID:-}" ]] && missing_vars+=("GSKY_BUDGET_ID")
+  [[ -z "${GSKY_INFRA_PROJECT:-}" ]] && missing_vars+=("GSKY_INFRA_PROJECT")
+  [[ -z "${GSKY_PROJECTS:-}" ]] && missing_vars+=("GSKY_PROJECTS")
+  [[ -z "${GSKY_CURRENCY:-}" ]] && missing_vars+=("GSKY_CURRENCY")
+
+  if [[ "${#missing_vars[@]}" -eq 0 ]]; then
+    echo "[OK]   Local config: all required variables set in $CONFIG_FILE"
+    ok_count=$((ok_count + 1))
+  else
+    echo "[FAIL] Local config: missing required variable(s): ${missing_vars[*]}"
+    fail_count=$((fail_count + 1))
+  fi
+
+  if [[ -z "${GSKY_BILLING_ACCOUNT:-}" || -z "${GSKY_BUDGET_ID:-}" || -z "${GSKY_INFRA_PROJECT:-}" ]]; then
+    echo ""
+    echo "Summary: ${ok_count} ok, ${warn_count} warn, ${fail_count} fail"
+    return 1
+  fi
+
+  local region="${GSKY_REGION:-asia-south1}"
+  local sa="billing-killer@${GSKY_INFRA_PROJECT}.iam.gserviceaccount.com"
+  GSKY_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsky-doctor.XXXXXX")"
+
+  local pids=()
+  doctor_check_apis "$GSKY_TMPDIR/check_2.tsv" &
+  pids+=("$!")
+  doctor_check_topic "$GSKY_TMPDIR/check_3.tsv" &
+  pids+=("$!")
+  doctor_check_sa "$GSKY_TMPDIR/check_4.tsv" "$sa" &
+  pids+=("$!")
+  doctor_check_billing_iam "$GSKY_TMPDIR/check_5.tsv" "$sa" &
+  pids+=("$!")
+  doctor_check_budget "$GSKY_TMPDIR/check_6.tsv" &
+  pids+=("$!")
+  doctor_check_function "$GSKY_TMPDIR/check_7.tsv" "$sa" "$region" &
+  pids+=("$!")
+
+  local pid
+  for pid in "${pids[@]}"; do
+    wait "$pid" || true
+  done
+
+  local idx level msg padded
+  for idx in 2 3 4 5 6 7; do
+    level="FAIL"
+    msg="Check $idx did not produce a result"
+    if [[ -s "$GSKY_TMPDIR/check_${idx}.tsv" ]]; then
+      IFS=$'\t' read -r level msg < "$GSKY_TMPDIR/check_${idx}.tsv" || true
+    fi
+    case "$level" in
+      OK)
+        padded="[OK]  "
+        ok_count=$((ok_count + 1))
+        ;;
+      WARN)
+        padded="[WARN]"
+        warn_count=$((warn_count + 1))
+        ;;
+      *)
+        padded="[FAIL]"
+        fail_count=$((fail_count + 1))
+        ;;
+    esac
+    echo "${padded} ${msg}"
+  done
+
+  echo ""
+  echo "Summary: ${ok_count} ok, ${warn_count} warn, ${fail_count} fail"
+  if [[ "$fail_count" -gt 0 ]]; then
+    return 1
+  fi
+  return 0
 }
 
 cmd_budget() {
@@ -537,7 +863,8 @@ exit_node_usage() {
 Usage:
   gsky exit-node list                                  List all Tailscale exit-node VMs in GSKY_INFRA_PROJECT
   gsky exit-node create [<profile|--zone=Z>] [options] Provision an exit node (interactive picker when run with no args in a TTY)
-                                                       Options: --name=SLUG, --spot, --machine-type=T, --disk-type=T
+                                                       Options: --name=SLUG, --spot, --machine-type=T, --disk-type=T,
+                                                                --advertise-tags=TAGS, --tailscale-hostname=NAME
   gsky exit-node start <name> [--zone=Z]               Start a stopped Tailscale exit-node VM
   gsky exit-node stop <name> [--zone=Z]                Stop a running Tailscale exit-node VM
   gsky exit-node delete [<name>] [--zone=Z] [--yes]    Delete an exit-node VM and boot disk (interactive picker when no args in a TTY)
@@ -795,6 +1122,60 @@ EOF
           ;;
       esac
     done
+  fi
+
+  local default_ts_tags=""
+  if [[ -n "${GSKY_TAILSCALE_TAGS+x}" ]]; then
+    default_ts_tags="$GSKY_TAILSCALE_TAGS"
+  elif [[ -f "$CONFIG_FILE" ]]; then
+    default_ts_tags="$(
+      # shellcheck disable=SC1090
+      source "$CONFIG_FILE" >/dev/null 2>&1 || true
+      printf '%s' "${GSKY_TAILSCALE_TAGS:-}"
+    )"
+  fi
+  default_ts_tags="$(trim "$default_ts_tags")"
+
+  if [[ -z "${TS_HOSTNAME:-}" ]]; then
+    local prompted_ts_hostname=""
+    if ! read -r -p "Optional Tailscale hostname (Enter for VM default, e.g. gc-us-west1): " prompted_ts_hostname; then
+      echo ""
+      echo "Aborted."
+      return 1
+    fi
+    prompted_ts_hostname="$(trim "$prompted_ts_hostname")"
+    if [[ -n "$prompted_ts_hostname" ]]; then
+      create_args+=("--tailscale-hostname=$prompted_ts_hostname")
+    fi
+  fi
+
+  if [[ -z "${TS_TAGS+x}" ]]; then
+    local prompted_ts_tags=""
+    if [[ -n "$default_ts_tags" ]]; then
+      if ! read -r -p "Tailscale ACL tags [default: ${default_ts_tags}, Enter to keep, '-' for none]: " prompted_ts_tags; then
+        echo ""
+        echo "Aborted."
+        return 1
+      fi
+      prompted_ts_tags="$(trim "$prompted_ts_tags")"
+      if [[ -z "$prompted_ts_tags" ]]; then
+        create_args+=("--advertise-tags=$default_ts_tags")
+      elif [[ "$prompted_ts_tags" == "-" || "$prompted_ts_tags" == "none" ]]; then
+        create_args+=("--advertise-tags=")
+      else
+        create_args+=("--advertise-tags=$prompted_ts_tags")
+      fi
+    else
+      if ! read -r -p "Optional Tailscale ACL tags (Enter to skip, e.g. tag:exit-node): " prompted_ts_tags; then
+        echo ""
+        echo "Aborted."
+        return 1
+      fi
+      prompted_ts_tags="$(trim "$prompted_ts_tags")"
+      if [[ -n "$prompted_ts_tags" ]]; then
+        create_args+=("--advertise-tags=$prompted_ts_tags")
+      fi
+    fi
   fi
 
   local prompted_authkey=""
@@ -1153,6 +1534,7 @@ cmd_lab_bucket() {
 case "${1:-}" in
   init) shift; cmd_init "$@" ;;
   status) shift; cmd_status "$@" ;;
+  doctor) shift; cmd_doctor "$@" ;;
   budget) shift; cmd_budget "$@" ;;
   relink) shift; cmd_relink "$@" ;;
   deploy-killswitch) shift; cmd_deploy_killswitch "$@" ;;

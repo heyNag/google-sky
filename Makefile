@@ -6,25 +6,26 @@ check:
 	bash -n cli/gsky
 	bash -n infra/tailscale/startup.sh
 	bash -n infra/tailscale/provision.sh
-	bash -n infra/tailscale/provision-us-west1.sh
-	bash -n infra/tailscale/provision-mumbai.sh
-	bash -n infra/tailscale/provision-delhi.sh
 	bash -n infra/dns/provision-zone.sh
 	bash -n infra/backups/provision-bucket.sh
 	bash -n infra/lab/colab-bucket.sh
 	bash -n tests/test_gsky_status.sh
+	bash -n tests/test_gsky_doctor.sh
 	bash -n tests/test_exit_node.sh
 	bash -n tests/test_infra_modules.sh
 	python3 -m json.tool infra/backups/lifecycle.json >/dev/null
-	python3 -m py_compile platform/stop-billing/main.py
+	python3 -B -c "import pathlib; p = pathlib.Path('platform/stop-billing/main.py'); compile(p.read_text(), str(p), 'exec')"
+	python3 -B -c "import pathlib; p = pathlib.Path('tests/test_stop_billing.py'); compile(p.read_text(), str(p), 'exec')"
 
 lint:
 	shellcheck cli/gsky infra/tailscale/*.sh infra/dns/*.sh infra/backups/*.sh infra/lab/*.sh tests/*.sh
 
 test: check
 	bash tests/test_gsky_status.sh
+	bash tests/test_gsky_doctor.sh
 	bash tests/test_exit_node.sh
 	bash tests/test_infra_modules.sh
+	python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 
 install:
 	mkdir -p "$(PREFIX)"

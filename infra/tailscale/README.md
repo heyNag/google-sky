@@ -21,11 +21,10 @@ Account-agnostic provisioning scripts for personal Tailscale exit nodes in `GSKY
 
 - **Friendly naming & `--name=<slug>`:** Known regions passed via `--zone=` automatically map to their city slug (and region overrides, e.g. `--zone=asia-southeast3-b` → `gc-exit-bangkok` with `n4-highcpu-2` + `hyperdisk-balanced`); unmapped regions fall back to `gc-exit-<region>` (e.g. `--zone=europe-north1-a` → `gc-exit-europe-north1`). Pass `--name=<slug>` to override (e.g. `--zone=europe-north1-a --name=finland` → `gc-exit-finland`).
 - **Override flags for 4th-gen-only zones:** Pass `--machine-type=TYPE` and `--disk-type=TYPE` (for example `--machine-type=n4-highcpu-2 --disk-type=hyperdisk-balanced`) to provision in any newer GCP region that does not offer `e2-micro` / `pd-standard`. Non-`e2-micro` and non-`pd-standard` overrides are rejected on the `us-west1` Always Free profile.
-- **Convenience wrappers:** [`provision-us-west1.sh`](provision-us-west1.sh), [`provision-mumbai.sh`](provision-mumbai.sh), and [`provision-delhi.sh`](provision-delhi.sh) delegate to `provision.sh`.
 
 All nodes share the same baseline hardening and networking:
 - **OS & network:** Debian 12, `--network-tier=STANDARD`, ephemeral external IP (no static IP), `--can-ip-forward`
-- **Identity & startup:** `--no-service-account --no-scopes`, secret-free [`startup.sh`](startup.sh) enabling IPv4 + IPv6 forwarding and installing/enabling `tailscaled`
+- **Identity & startup:** `--no-service-account --no-scopes`, secret-free [`startup.sh`](startup.sh) enabling IPv4 + IPv6 forwarding, installing/enabling `tailscaled`, and installing `ethtool` best-effort on first boot to apply Tailscale's UDP GRO forwarding optimization
 - **Tags & labels:** network tag `tailscale-exit`, label `service=tailscale`
 - **Shared VPC firewall rules** (scoped to `tailscale-exit`, created idempotently on first run and preserved across `delete`):
   - `allow-tailscale-udp` (priority `1000`): allow `udp:41641` from `0.0.0.0/0` for direct WireGuard connections
@@ -35,7 +34,7 @@ All nodes share the same baseline hardening and networking:
 
 ## Provision & Enroll (Interactive Picker or Direct Flags)
 
-Run `gsky exit-node create` with no arguments in an interactive terminal (`[[ -t 0 ]]`) for a guided numbered picker covering all 9 built-in locations plus `10) custom` (automatically skipping the Spot prompt for Always Free `us-west1`, defaulting to Spot for non-`e2-micro` regions like `bangkok`, defaulting to Standard for `e2-micro` regions, and silently prompting for an optional `TS_AUTHKEY` via `read -rs` when not already set in the environment):
+Run `gsky exit-node create` with no arguments in an interactive terminal (`[[ -t 0 ]]`) for a guided numbered picker covering all 9 built-in locations plus `10) custom` (automatically skipping the Spot prompt for Always Free `us-west1`, defaulting to Spot for non-`e2-micro` regions like `bangkok`, defaulting to Standard for `e2-micro` regions, prompting for optional Tailscale hostname and ACL tags pre-filled from `GSKY_TAILSCALE_TAGS`, and silently prompting for an optional `TS_AUTHKEY` via `read -rs` when not already set in the environment):
 
 ```bash
 # Guided interactive picker (TTY only)
@@ -62,15 +61,25 @@ gcloud compute ssh <instance-name> --project=<infra-project> --zone=<zone> --tun
 
 Then approve the exit node in the [Tailscale Admin Console](https://login.tailscale.com/admin/machines).
 
-## Optional Automated Enrollment (`TS_AUTHKEY`) & ACL Tags (`--advertise-tags` / `TS_TAGS`)
+## Optional Automated Enrollment (`TS_AUTHKEY`), Hostname (`--tailscale-hostname`) & ACL Tags (`--advertise-tags`)
 
-Pass a one-time (or ephemeral) Tailscale auth key via the environment (for example from 1Password) at creation time, and optionally pre-tag the node with `--advertise-tags=tag:exit-node` (or `TS_TAGS="tag:exit-node"`):
+Pass a one-time (or ephemeral) Tailscale auth key via the environment (for example from 1Password) at creation time, set an optional Tailscale node hostname via `--tailscale-hostname=<name>` (or `TS_HOSTNAME`), and pre-tag the node with `--advertise-tags=tag:exit-node` (precedence: `--advertise-tags` > `TS_TAGS` > `GSKY_TAILSCALE_TAGS` in `~/.config/gsky/config.env`; pass `--advertise-tags=""` or `TS_TAGS=""` to explicitly clear a configured default):
 
 ```bash
-TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot --advertise-tags=tag:exit-node
+TS_AUTHKEY="tskey-auth-..." gsky exit-node create us-west1 --tailscale-hostname=gc-us-west1 --advertise-tags=tag:exit-node
+TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot --tailscale-hostname=gc-bangkok --advertise-tags=tag:exit-node
 ```
 
 `TS_AUTHKEY` is streamed over IAP SSH stdin into a `0600` temp file (`--auth-key="file:$key_file"`, deleted on exit) and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.
+
+## OS Patching (Long-Lived `gc-exit-us-west1`)
+
+Keep `startup.sh` lean without `unattended-upgrades`. Refresh the long-lived Always Free US node periodically as cattle to pull a fresh base image, kernel, and `tailscale` package in ~60 seconds:
+
+```bash
+gsky exit-node delete gc-exit-us-west1
+gsky exit-node create us-west1 --tailscale-hostname=gc-us-west1
+```
 
 ## Full Ephemeral Lifecycle Control
 

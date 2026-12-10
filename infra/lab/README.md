@@ -32,10 +32,16 @@ gsky lab-bucket delete vision --yes
 
 ## Using in Google Colab
 
+For burst GPU/ML notebooks (including headless or IDE/CLI-connected Google Colab runtimes), run compute on Google AI Pro/Ultra Colab runtimes and stage datasets & checkpoints in your `*-lab` bucket:
+
 ```python
 from google.colab import auth
 auth.authenticate_user()
 
-# Sync checkpoints to/from your *-lab bucket
+# Object operations on explicit bucket URIs work directly without a default project
 !gcloud storage cp ./checkpoints/ gs://exp-colab-<lab-project>/checkpoints/ --recursive
+!gcloud storage ls gs://exp-colab-<lab-project>/
+
+# Project-level bucket listing needs --project=<lab-project> (Colab has no default project)
+!gcloud storage buckets list --project=<lab-project>
 ```

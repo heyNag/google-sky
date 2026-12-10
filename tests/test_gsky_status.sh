@@ -130,13 +130,21 @@ case "$scenario" in
         esac
         ;;
       "compute instances list")
-        if [[ "$filter" != "status=(RUNNING,PROVISIONING,STAGING)" ]]; then
-          echo "ERROR: unexpected VM filter: $filter" >&2
+        if [[ -n "$filter" ]]; then
+          echo "ERROR: expected no VM status filter, got: $filter" >&2
           exit 2
         fi
         if [[ "$project" == "demo-infra" ]]; then
           printf 'gc-exit-us-west1%sus-west1-b%se2-micro%sRUNNING%s34.1.2.3\n' "$tab" "$tab" "$tab" "$tab"
           printf 'private-node%sasia-south1-a%se2-small%sSTAGING%s\n' "$tab" "$tab" "$tab" "$tab"
+          printf 'gc-exit-bangkok%sasia-southeast3-a%sn4-highcpu-2%sTERMINATED%s\n' "$tab" "$tab" "$tab" "$tab"
+        fi
+        ;;
+      "compute disks list")
+        if [[ "$project" == "demo-infra" ]]; then
+          printf 'gc-exit-us-west1%sus-west1-b%s%s30%spd-standard%sREADY%sgc-exit-us-west1\n' "$tab" "$tab" "$tab" "$tab" "$tab" "$tab"
+          printf 'gc-exit-bangkok%sasia-southeast3-a%s%s10%shyperdisk-balanced%sREADY%sgc-exit-bangkok\n' "$tab" "$tab" "$tab" "$tab" "$tab" "$tab"
+          printf 'orphan-regional%s%sus-west1%s20%spd-standard%sREADY%s\n' "$tab" "$tab" "$tab" "$tab" "$tab" "$tab"
         fi
         ;;
       "compute addresses list")
@@ -198,7 +206,7 @@ case "$scenario" in
         echo "  reason: SERVICE_DISABLED" >&2
         exit 1
         ;;
-      "compute instances list"|"compute addresses list")
+      "compute instances list"|"compute disks list"|"compute addresses list")
         echo "ERROR: Compute Engine API has not been used in project $project before or it is disabled." >&2
         exit 1
         ;;
@@ -215,7 +223,20 @@ case "$scenario" in
   billing_disabled_warning)
     case "$cmd" in
       "services list "*)
-        printf '%s\n' storage.googleapis.com
+        if [[ "$project" == "demo-lab" ]]; then
+          printf '%s\n' compute.googleapis.com storage.googleapis.com
+        else
+          printf '%s\n' storage.googleapis.com
+        fi
+        ;;
+      "compute instances list"|"compute addresses list")
+        exit 0
+        ;;
+      "compute disks list")
+        if [[ "$project" == "demo-lab" ]]; then
+          echo "ERROR: (gcloud.compute.disks.list) The billing account for the owning project is disabled in state closed." >&2
+          exit 1
+        fi
         ;;
       "storage buckets list")
         if [[ "$project" == "demo-lab" ]]; then
@@ -262,9 +283,16 @@ run_case "mixed" " demo-infra , demo-ai, demo-apps , demo-lab, demo-ai " "mixed"
 assert_eq "$LAST_RC" "0" "mixed: exit code 0"
 assert_eq "$LAST_ERR" "" "mixed: empty stderr"
 assert_contains "$LAST_OUT" "=== Idle-Resource Audit (4 projects) ===" "mixed: deduplicated project count"
+assert_contains "$LAST_OUT" "-- Compute Engine VMs --" "mixed: shows Compute Engine VMs section"
 assert_contains "$LAST_OUT" "gc-exit-us-west1" "mixed: running VM shown"
 assert_contains "$LAST_OUT" "34.1.2.3" "mixed: VM external IP shown"
 assert_contains "$LAST_OUT" "private-node" "mixed: staging VM without IP shown"
+assert_contains "$LAST_OUT" "gc-exit-bangkok" "mixed: stopped/preempted TERMINATED VM shown"
+assert_contains "$LAST_OUT" "TERMINATED" "mixed: TERMINATED status visible"
+assert_contains "$LAST_OUT" "-- Compute Disks --" "mixed: shows Compute Disks section"
+assert_contains "$LAST_OUT" "hyperdisk-balanced" "mixed: stopped VM hyperdisk-balanced disk shown"
+assert_contains "$LAST_OUT" "orphan-regional" "mixed: unattached regional disk shown"
+assert_contains "$LAST_OUT" "ATTACHED_TO" "mixed: Compute Disks header shown"
 assert_contains "$LAST_OUT" "warm-rev" "mixed: revision-level minScale > 0 shown"
 assert_contains "$LAST_OUT" "warm-svc" "mixed: service-level minScale > 0 shown"
 assert_contains "$LAST_OUT" "manual-svc" "mixed: manual scaling > 0 shown"
@@ -279,6 +307,7 @@ assert_contains "$LAST_OUT" "demo-backups" "mixed: storage bucket 1 shown"
 assert_contains "$LAST_OUT" "demo-sources" "mixed: storage bucket 2 shown"
 assert_not_contains "$LAST_OUT" "-- Audit Warnings --" "mixed: no warnings"
 assert_not_contains "$LAST_LOG" "compute instances list --project=demo-ai" "mixed: compute skipped for demo-ai"
+assert_not_contains "$LAST_LOG" "compute disks list --project=demo-ai" "mixed: compute disks skipped for demo-ai"
 assert_not_contains "$LAST_LOG" "run services list --project=demo-ai" "mixed: run skipped for demo-ai"
 assert_not_contains "$LAST_LOG" "storage buckets list --project=demo-apps" "mixed: storage skipped for demo-apps"
 assert_not_contains "$LAST_LOG" "storage buckets list --project=demo-lab" "mixed: storage skipped for demo-lab"
@@ -287,6 +316,7 @@ assert_not_contains "$LAST_LOG" "storage buckets list --project=demo-lab" "mixed
 run_case "clean" "demo-infra,demo-ai" "clean"
 assert_eq "$LAST_RC" "0" "clean: exit code 0"
 assert_eq "$LAST_ERR" "" "clean: stderr suppressed (no Listed 0 items noise)"
+assert_contains "$LAST_OUT" "-- Compute Disks --"$'\n'"None (compute.googleapis.com disabled on 2/2 projects)" "clean: disks skipped summary"
 assert_contains "$LAST_OUT" "None (compute.googleapis.com disabled on 2/2 projects)" "clean: compute skipped summary"
 assert_contains "$LAST_OUT" "None (run.googleapis.com disabled on 1/2 projects)" "clean: run skipped summary"
 assert_contains "$LAST_OUT" "-- Cloud Storage Buckets --"$'\n'"None" "clean: empty buckets prints None"
@@ -306,6 +336,7 @@ run_case "billing_warn" "demo-infra,demo-lab" "billing_disabled_warning"
 assert_eq "$LAST_RC" "0" "billing_warn: exit code 0 despite single-project error"
 assert_contains "$LAST_OUT" "infra-bucket" "billing_warn: healthy project still audited"
 assert_contains "$LAST_OUT" "-- Audit Warnings --" "billing_warn: warnings section shown"
+assert_contains "$LAST_OUT" "demo-lab (compute disks):" "billing_warn: disk error not swallowed as disabled API"
 assert_contains "$LAST_OUT" "demo-lab (storage buckets):" "billing_warn: billing error not swallowed as disabled API"
 
 # Case 5: Empty GSKY_PROJECTS

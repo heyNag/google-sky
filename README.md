@@ -48,26 +48,29 @@ google-sky/
 │   ├── backups/                  # Regional Coldline/Archive backup bucket & lifecycle policy (*-infra)
 │   ├── dns/                      # Public Cloud DNS managed zone provisioner & BIND template (*-infra)
 │   ├── lab/                      # US Always Free Colab dataset/checkpoint bucket helper (*-lab)
-│   └── tailscale/                # Region-agnostic Tailscale exit-node provisioners (*-infra)
+│   └── tailscale/                # Region-agnostic Tailscale exit-node provisioner (*-infra)
 ├── platform/
 │   └── stop-billing/             # Two-tier Gen2 Cloud Run billing kill-switch
 └── tests/
     ├── test_exit_node.sh         # Offline mock-gcloud & PTY tests for Tailscale provisioning & exit-node CLI
+    ├── test_gsky_doctor.sh       # Offline mock-gcloud unit tests for read-only gsky doctor
     ├── test_gsky_status.sh       # Offline mock-gcloud unit tests for gsky status & relink
-    └── test_infra_modules.sh     # Offline mock-gcloud unit tests for DNS, backups, and Colab buckets
+    ├── test_infra_modules.sh     # Offline mock-gcloud unit tests for DNS, backups, and Colab buckets
+    └── test_stop_billing.py      # Offline Python unit tests for platform/stop-billing/main.py
 ```
 
 ## Quick Start
 
-1. Initialize your local account config (stored in `~/.config/gsky/config.env`, mode `600`, never committed):
+1. On a fresh account, run the one-time [Cold-Start Bootstrap](docs/runbook.md#cold-start-bootstrap-day-zero-setup) commands, then initialize your local account config (stored in `~/.config/gsky/config.env`, mode `600`, never committed):
 
    ```bash
    ./cli/gsky init
    ```
 
-2. Check active `gcloud` config, budget, linked projects, and idle resources:
+2. Verify local config and kill-switch health (`gsky doctor`, read-only), and audit budget, linked projects, VMs, disks, Cloud Run, IPs, and buckets (`gsky status`):
 
    ```bash
+   ./cli/gsky doctor
    ./cli/gsky status
    ```
 
@@ -81,7 +84,7 @@ google-sky/
 
    ```bash
    ./cli/gsky exit-node list
-   ./cli/gsky exit-node create                   # interactive location, Spot/Standard & optional auth-key picker
+   ./cli/gsky exit-node create                   # interactive location, Spot/Standard, hostname, ACL tags & auth-key picker
    ./cli/gsky exit-node create bangkok --spot    # non-interactive / scripted
    ./cli/gsky exit-node delete                   # interactive picker; runs best-effort tailscale logout if RUNNING
    ```

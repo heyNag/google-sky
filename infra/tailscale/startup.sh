@@ -20,6 +20,12 @@ fi
 
 systemctl enable --now tailscaled
 
+# Ensure ethtool is installed on first boot (best-effort; never fail tailscaled startup).
+if ! command -v ethtool >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ethtool >/dev/null 2>&1 || true
+fi
+
 # Apply Tailscale's recommended UDP GRO forwarding optimization when available.
 if command -v ethtool >/dev/null 2>&1 && command -v ip >/dev/null 2>&1; then
   netdev="$(ip -o route get 8.8.8.8 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit }}')"
