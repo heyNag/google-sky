@@ -61,16 +61,18 @@ gcloud compute ssh <instance-name> --project=<infra-project> --zone=<zone> --tun
 
 Then approve the exit node in the [Tailscale Admin Console](https://login.tailscale.com/admin/machines).
 
-## Optional Automated Enrollment (`TS_AUTHKEY`), Hostname (`--tailscale-hostname`) & ACL Tags (`--advertise-tags`)
+## Optional Automated Enrollment (`TS_AUTHKEY` / `GSKY_TS_AUTHKEY_OP_REF`), Hostname & ACL Tags
 
-Pass a one-time (or ephemeral) Tailscale auth key via the environment (for example from 1Password) at creation time, set an optional Tailscale node hostname via `--tailscale-hostname=<name>` (or `TS_HOSTNAME`), and pre-tag the node with `--advertise-tags=tag:exit-node` (precedence: `--advertise-tags` > `TS_TAGS` > `GSKY_TAILSCALE_TAGS` in `~/.config/gsky/config.env`; pass `--advertise-tags=""` or `TS_TAGS=""` to explicitly clear a configured default):
+Pass a one-time (or ephemeral) Tailscale auth key via `TS_AUTHKEY` in the environment, or store only a 1Password reference URI (`GSKY_TS_AUTHKEY_OP_REF="op://Vault/Item/field"`) in `~/.config/gsky/config.env` so `provision.sh` resolves it on demand via `op read` (Touch ID). Auth precedence: `TS_AUTHKEY` > `GSKY_TS_AUTHKEY_OP_REF` > manual browser login (pass `GSKY_TS_AUTHKEY_OP_REF=""` to opt out).
+
+Set an optional Tailscale node hostname via `--tailscale-hostname=<name>` (or `TS_HOSTNAME`), and pre-tag the node with `--advertise-tags=tag:exit-node` (precedence: `--advertise-tags` > `TS_TAGS` > `GSKY_TAILSCALE_TAGS` in `~/.config/gsky/config.env`; pass `--advertise-tags=""` or `TS_TAGS=""` to explicitly clear a configured default):
 
 ```bash
 TS_AUTHKEY="tskey-auth-..." gsky exit-node create us-west1 --tailscale-hostname=gc-us-west1 --advertise-tags=tag:exit-node
 TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot --tailscale-hostname=gc-bangkok --advertise-tags=tag:exit-node
 ```
 
-`TS_AUTHKEY` is streamed over IAP SSH stdin into a `0600` temp file (`--auth-key="file:$key_file"`, deleted on exit) and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.
+`TS_AUTHKEY` (whether passed directly or fetched via `op read`) is streamed over IAP SSH stdin into a `0600` temp file (`--auth-key="file:$key_file"`, deleted on exit) and never written to git, `~/.config/gsky/config.env`, CLI arguments, or VM metadata.
 
 ## OS Patching (Long-Lived `gc-exit-us-west1`)
 

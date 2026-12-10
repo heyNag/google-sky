@@ -38,6 +38,7 @@ google-sky/
 ├── AGENTS.md                     # Rules and boundaries for AI agents
 ├── Makefile                      # Syntax checks, linting, offline tests, and optional CLI install
 ├── ROADMAP.md                    # Implemented capabilities and deferred items
+├── config.env.example            # Template for local ~/.config/gsky/config.env (never commit real values)
 ├── cli/
 │   └── gsky                      # Account-agnostic GCP control-plane CLI
 ├── docs/
@@ -61,7 +62,7 @@ google-sky/
 
 ## Quick Start
 
-1. On a fresh account, run the one-time [Cold-Start Bootstrap](docs/runbook.md#cold-start-bootstrap-day-zero-setup) commands, then initialize your local account config (stored in `~/.config/gsky/config.env`, mode `600`, never committed):
+1. On a fresh account, run the one-time [Cold-Start Bootstrap](docs/runbook.md#cold-start-bootstrap-day-zero-setup) commands, then initialize your local account config (stored in `~/.config/gsky/config.env`, mode `600`, never committed — or copy [`config.env.example`](config.env.example)):
 
    ```bash
    ./cli/gsky init

@@ -102,13 +102,15 @@ Cost note:
   than e2-micro. Use --spot and delete them with 'gsky exit-node delete <name>' when finished.
 
 Configuration:
-  Reads GSKY_INFRA_PROJECT and optional GSKY_TAILSCALE_TAGS from the environment or
-  ~/.config/gsky/config.env (override config directory with GSKY_CONFIG_DIR).
+  Reads GSKY_INFRA_PROJECT and optional GSKY_TAILSCALE_TAGS / GSKY_TS_AUTHKEY_OP_REF from the
+  environment or ~/.config/gsky/config.env (override config directory with GSKY_CONFIG_DIR).
 
 Enrollment:
-  Default: interactive one-time browser login over IAP SSH (no auth key required).
-  Optional: set TS_AUTHKEY in the environment at creation time to enroll automatically
-            over IAP SSH without persisting the key in git, config, or VM metadata.
+  Precedence: TS_AUTHKEY env var > GSKY_TS_AUTHKEY_OP_REF (via 1Password CLI 'op read') > interactive browser login.
+  Default:  interactive one-time browser login over IAP SSH (no auth key required).
+  Optional: set TS_AUTHKEY in the environment or GSKY_TS_AUTHKEY_OP_REF="op://Vault/Item/field" in
+            ~/.config/gsky/config.env to enroll automatically over IAP SSH without persisting any
+            secret in git, config.env, or VM metadata. Pass GSKY_TS_AUTHKEY_OP_REF="" to opt out.
 EOF
 }
 
@@ -443,6 +445,7 @@ parse_args() {
 load_config() {
   local has_env_infra=0 env_infra=""
   local has_env_gsky_tags=0 env_gsky_tags=""
+  local has_env_op_ref=0 env_op_ref=""
   if [[ -n "${GSKY_INFRA_PROJECT+x}" ]]; then
     has_env_infra=1
     env_infra="$GSKY_INFRA_PROJECT"
@@ -450,6 +453,10 @@ load_config() {
   if [[ -n "${GSKY_TAILSCALE_TAGS+x}" ]]; then
     has_env_gsky_tags=1
     env_gsky_tags="$GSKY_TAILSCALE_TAGS"
+  fi
+  if [[ -n "${GSKY_TS_AUTHKEY_OP_REF+x}" ]]; then
+    has_env_op_ref=1
+    env_op_ref="$GSKY_TS_AUTHKEY_OP_REF"
   fi
 
   if [[ -f "$CONFIG_FILE" ]]; then
@@ -459,6 +466,7 @@ load_config() {
 
   [[ "$has_env_infra" -eq 1 ]] && GSKY_INFRA_PROJECT="$env_infra"
   [[ "$has_env_gsky_tags" -eq 1 ]] && GSKY_TAILSCALE_TAGS="$env_gsky_tags"
+  [[ "$has_env_op_ref" -eq 1 ]] && GSKY_TS_AUTHKEY_OP_REF="$env_op_ref"
 
   if [[ -z "${GSKY_INFRA_PROJECT:-}" ]]; then
     echo "GSKY_INFRA_PROJECT is not set. Run 'gsky init' or export GSKY_INFRA_PROJECT." >&2
@@ -488,6 +496,17 @@ resolve_tailscale_options() {
     TAILSCALE_HOSTNAME="$raw_ts_hostname"
   else
     TAILSCALE_HOSTNAME=""
+  fi
+
+  if [[ -z "${TS_AUTHKEY:-}" && -n "${GSKY_TS_AUTHKEY_OP_REF:-}" ]]; then
+    if [[ "$GSKY_TS_AUTHKEY_OP_REF" != op://* ]]; then
+      echo "Invalid GSKY_TS_AUTHKEY_OP_REF: '$GSKY_TS_AUTHKEY_OP_REF' (must start with 'op://', e.g. 'op://Personal/Tailscale/credential')." >&2
+      exit 1
+    fi
+    if ! command -v op >/dev/null 2>&1; then
+      echo "GSKY_TS_AUTHKEY_OP_REF is set, but 1Password CLI ('op') is not installed." >&2
+      exit 1
+    fi
   fi
 }
 
@@ -744,6 +763,29 @@ EOF
   return 1
 }
 
+enroll_with_op_ref() {
+  local project="$1"
+  local op_err_file
+  op_err_file="$(mktemp "${TMPDIR:-/tmp}/gsky-op-err.XXXXXX")"
+  echo "Reading Tailscale auth key from 1Password ($GSKY_TS_AUTHKEY_OP_REF)..."
+  local resolved_key=""
+  local op_rc=0
+  resolved_key="$(op read "$GSKY_TS_AUTHKEY_OP_REF" 2>"$op_err_file")" || op_rc=$?
+  if [[ "$op_rc" -ne 0 || -z "$resolved_key" ]]; then
+    echo "Failed to read Tailscale auth key from 1Password ($GSKY_TS_AUTHKEY_OP_REF)." >&2
+    [[ -s "$op_err_file" ]] && cat "$op_err_file" >&2
+    rm -f "$op_err_file"
+    print_manual_enrollment "$project" >&2
+    return 1
+  fi
+  rm -f "$op_err_file"
+
+  local rc=0
+  TS_AUTHKEY="$resolved_key" enroll_with_authkey "$project" || rc=$?
+  unset resolved_key
+  return "$rc"
+}
+
 main() {
   parse_args "$@"
   load_config
@@ -756,6 +798,8 @@ main() {
 
   if [[ -n "${TS_AUTHKEY:-}" ]]; then
     enroll_with_authkey "$project"
+  elif [[ -n "${GSKY_TS_AUTHKEY_OP_REF:-}" ]]; then
+    enroll_with_op_ref "$project"
   else
     print_manual_enrollment "$project"
   fi

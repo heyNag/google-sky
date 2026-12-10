@@ -363,6 +363,7 @@ run_cmd() {
   local rc=0
   PATH="$case_dir/bin:$PATH" \
     GSKY_CONFIG_DIR="$case_dir/config" \
+    GSKY_TS_AUTHKEY_OP_REF="" \
     MOCK_SCENARIO="$scenario" \
     MOCK_LOG="$log_file" \
     MOCK_STATE_DIR="$case_dir/state" \
@@ -420,6 +421,7 @@ run_cmd_pty() {
   local rc=0
   PATH="$case_dir/bin:$PATH" \
     GSKY_CONFIG_DIR="$case_dir/config" \
+    GSKY_TS_AUTHKEY_OP_REF="" \
     MOCK_SCENARIO="$scenario" \
     MOCK_LOG="$log_file" \
     MOCK_STATE_DIR="$case_dir/state" \
@@ -805,6 +807,132 @@ assert_not_contains "$cfg_cli_clear_out" "--advertise-tags" "config_tags_clear_c
 
 cfg_cli_win_out="$(PATH="$cfg_tags_dir/bin:$PATH" GSKY_CONFIG_DIR="$cfg_tags_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$cfg_tags_dir/gcloud.log" MOCK_STATE_DIR="$cfg_tags_dir/state" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_TAGS="tag:from-env" "$PROVISION" us-west1 --advertise-tags=tag:from-cli)"
 assert_contains "$cfg_cli_win_out" "--advertise-tags=tag:from-cli" "config_tags_precedence: --advertise-tags beats TS_TAGS and GSKY_TAILSCALE_TAGS"
+
+# --- Provisioning: optional 1Password CLI reference (GSKY_TS_AUTHKEY_OP_REF) ---
+op_dir="$TMP_ROOT/op_authkey"
+setup_mock_env "$op_dir"
+mkdir -p "$op_dir/state"
+echo 'GSKY_TS_AUTHKEY_OP_REF="op://Personal/Tailscale/credential"' >> "$op_dir/config/config.env"
+cat > "$op_dir/bin/op" <<'MOCKOP'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${MOCK_OP_LOG:?}"
+if [[ "${MOCK_OP_FAIL:-0}" -eq 1 ]]; then
+  echo "[ERROR] biometric authentication cancelled" >&2
+  exit 1
+fi
+if [[ "${1:-}" == "read" && "${2:-}" == "op://Personal/Tailscale/credential" ]]; then
+  printf 'tskey-auth-from-1password\n'
+  exit 0
+fi
+echo "[ERROR] unexpected op args: $*" >&2
+exit 2
+MOCKOP
+chmod +x "$op_dir/bin/op"
+
+# 1. Reads from config.env GSKY_TS_AUTHKEY_OP_REF via op read and streams via stdin
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+op_rc=0
+op_out="$(PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" MOCK_OP_LOG="$op_dir/op.log" GSKY_SSH_RETRY_DELAY=0 env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS -u GSKY_TS_AUTHKEY_OP_REF "$PROVISION" mumbai --spot --tailscale-hostname=gc-mumbai 2>"$op_dir/op.err")" || op_rc=$?
+assert_eq "$op_rc" "0" "op_ref_success: exits 0"
+assert_eq "$(cat "$op_dir/op.log")" "read op://Personal/Tailscale/credential" "op_ref_success: calls op read with configured ref"
+assert_eq "$(cat "$op_dir/state/ssh_stdin.txt")" "tskey-auth-from-1password" "op_ref_success: streams resolved key over IAP SSH stdin"
+assert_not_contains "$op_out" "tskey-auth-from-1password" "op_ref_success: never prints secret to stdout"
+assert_not_contains "$(cat "$op_dir/op.err")" "tskey-auth-from-1password" "op_ref_success: never prints secret to stderr"
+assert_not_contains "$(cat "$op_dir/gcloud.log")" "tskey-auth-from-1password" "op_ref_success: never leaks secret into gcloud argv"
+
+# 2. Explicit TS_AUTHKEY in env takes precedence over GSKY_TS_AUTHKEY_OP_REF (op not called)
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+op_env_rc=0
+PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" MOCK_OP_LOG="$op_dir/op.log" GSKY_SSH_RETRY_DELAY=0 env -u GSKY_INFRA_PROJECT -u GSKY_TS_AUTHKEY_OP_REF TS_AUTHKEY="tskey-auth-direct-env" "$PROVISION" mumbai >/dev/null 2>&1 || op_env_rc=$?
+assert_eq "$op_env_rc" "0" "op_ref_ts_authkey_precedence: exits 0"
+assert_eq "$(cat "$op_dir/op.log")" "" "op_ref_ts_authkey_precedence: skips op when TS_AUTHKEY is set"
+assert_eq "$(cat "$op_dir/state/ssh_stdin.txt")" "tskey-auth-direct-env" "op_ref_ts_authkey_precedence: uses direct TS_AUTHKEY"
+
+# 3. Empty GSKY_TS_AUTHKEY_OP_REF="" in env opts out of config.env ref -> manual enrollment
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+op_optout_out="$(PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" MOCK_OP_LOG="$op_dir/op.log" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY GSKY_TS_AUTHKEY_OP_REF="" "$PROVISION" mumbai)"
+assert_eq "$(cat "$op_dir/op.log")" "" "op_ref_opt_out: skips op when GSKY_TS_AUTHKEY_OP_REF is empty in env"
+assert_contains "$op_optout_out" 'gcloud compute ssh gc-exit-mumbai' "op_ref_opt_out: falls back to manual enrollment"
+
+# 4. Invalid GSKY_TS_AUTHKEY_OP_REF (missing op:// prefix) fails fast with zero gcloud calls
+: > "$op_dir/gcloud.log"
+op_bad_rc=0
+op_bad_err="$(PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_fresh" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY GSKY_TS_AUTHKEY_OP_REF="not-an-op-ref" "$PROVISION" mumbai 2>&1 >/dev/null)" || op_bad_rc=$?
+assert_eq "$op_bad_rc" "1" "op_ref_invalid: exits 1"
+assert_contains "$op_bad_err" "Invalid GSKY_TS_AUTHKEY_OP_REF" "op_ref_invalid: explains op:// requirement"
+assert_eq "$(cat "$op_dir/gcloud.log")" "" "op_ref_invalid: makes no gcloud calls"
+
+# 5. Failed op read (e.g. cancelled Touch ID) exits 1 and prints manual fallback command
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+op_fail_rc=0
+op_fail_err="$(PATH="$op_dir/bin:$PATH" GSKY_CONFIG_DIR="$op_dir/config" MOCK_SCENARIO="provision_reuse_fw" MOCK_LOG="$op_dir/gcloud.log" MOCK_STATE_DIR="$op_dir/state" MOCK_OP_LOG="$op_dir/op.log" MOCK_OP_FAIL=1 env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u GSKY_TS_AUTHKEY_OP_REF "$PROVISION" mumbai 2>&1 >/dev/null)" || op_fail_rc=$?
+assert_eq "$op_fail_rc" "1" "op_ref_read_fail: exits 1"
+assert_contains "$op_fail_err" "Failed to read Tailscale auth key from 1Password" "op_ref_read_fail: reports 1Password failure"
+assert_contains "$op_fail_err" "biometric authentication cancelled" "op_ref_read_fail: surfaces op stderr"
+assert_contains "$op_fail_err" 'gcloud compute ssh gc-exit-mumbai' "op_ref_read_fail: prints manual enrollment fallback"
+
+# 6. Interactive PTY picker skips silent authkey prompt when GSKY_TS_AUTHKEY_OP_REF is configured
+: > "$op_dir/gcloud.log"
+: > "$op_dir/op.log"
+op_pty_rc=0
+PATH="$op_dir/bin:$PATH" \
+  GSKY_CONFIG_DIR="$op_dir/config" \
+  MOCK_SCENARIO="provision_reuse_fw" \
+  MOCK_LOG="$op_dir/gcloud.log" \
+  MOCK_STATE_DIR="$op_dir/state" \
+  MOCK_OP_LOG="$op_dir/op.log" \
+  GSKY_SSH_RETRY_DELAY=0 \
+  PTY_STEPS=$'Location [1-10, q to cancel]:|2\n[1] Standard, [2] Spot [default: 1]:|2\nOptional Tailscale hostname|gc-mumbai\nOptional Tailscale ACL tags|tag:exit-node' \
+  PTY_OUT="$op_dir/pty.txt" \
+  python3 - env -u GSKY_INFRA_PROJECT -u TS_AUTHKEY -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS -u GSKY_TS_AUTHKEY_OP_REF "$GSKY" exit-node create <<'PY' || op_pty_rc=$?
+import errno, os, pty, select, sys
+cmd = sys.argv[1:]
+steps = [line.split("|", 1) for line in os.environ["PTY_STEPS"].splitlines() if line]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+buf = bytearray()
+scan_offset = 0
+step_idx = 0
+while True:
+    r, _, _ = select.select([fd], [], [], 10.0)
+    if not r:
+        break
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError as exc:
+        if exc.errno == errno.EIO:
+            break
+        raise
+    if not chunk:
+        break
+    buf.extend(chunk)
+    while step_idx < len(steps):
+        prompt, resp = steps[step_idx]
+        text_since = buf[scan_offset:].decode("utf-8", errors="replace")
+        pos = text_since.find(prompt)
+        if pos != -1:
+            scan_offset += len(text_since[: pos + len(prompt)].encode("utf-8"))
+            os.write(fd, (resp + "\n").encode("utf-8"))
+            step_idx += 1
+        else:
+            break
+os.close(fd)
+_, status = os.waitpid(pid, 0)
+with open(os.environ["PTY_OUT"], "wb") as f:
+    f.write(buf)
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+op_pty_out="$(cat "$op_dir/pty.txt")"
+assert_eq "$op_pty_rc" "0" "pty_op_ref: exits 0"
+assert_not_contains "$op_pty_out" "Optional Tailscale auth key" "pty_op_ref: skips manual authkey prompt when GSKY_TS_AUTHKEY_OP_REF set"
+assert_contains "$op_pty_out" "Using 1Password auth-key reference" "pty_op_ref: informs user 1Password ref will be used"
+assert_eq "$(cat "$op_dir/state/ssh_stdin.txt")" "tskey-auth-from-1password" "pty_op_ref: enrolls using key from mock op"
 
 run_cmd "provision_authkey_all_fail" "provision_authkey_all_fail" env -u GSKY_INFRA_PROJECT -u TS_TAGS -u TS_HOSTNAME -u GSKY_TAILSCALE_TAGS TS_AUTHKEY="tskey-auth-mock-secret" GSKY_SSH_RETRY_DELAY=0 GSKY_SSH_RETRY_ATTEMPTS=3 "$PROVISION" us-west1
 assert_eq "$LAST_RC" "1" "provision_authkey_all_fail: exits 1 after exhausting retries"

@@ -3,6 +3,7 @@ PREFIX ?= $(HOME)/.local/bin
 .PHONY: check lint test install uninstall
 
 check:
+	bash -n config.env.example
 	bash -n cli/gsky
 	bash -n infra/tailscale/startup.sh
 	bash -n infra/tailscale/provision.sh

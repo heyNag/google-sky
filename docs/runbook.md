@@ -170,7 +170,8 @@ gcloud compute ssh <instance-name> \
 
 # Optional automated enrollment, custom Tailscale hostname & ACL tags
 # (never persist TS_AUTHKEY in git or config.env; passed via file: over IAP SSH stdin)
-# Tip: set GSKY_TAILSCALE_TAGS="tag:exit-node" in ~/.config/gsky/config.env as a local default
+# Tip: set GSKY_TAILSCALE_TAGS="tag:exit-node" and optional GSKY_TS_AUTHKEY_OP_REF="op://Vault/Item/field"
+#      in ~/.config/gsky/config.env (see config.env.example) for zero-paste 1Password Touch ID enrollment.
 TS_AUTHKEY="tskey-auth-..." gsky exit-node create us-west1 --tailscale-hostname=gc-us-west1 --advertise-tags=tag:exit-node
 TS_AUTHKEY="tskey-auth-..." gsky exit-node create bangkok --spot --tailscale-hostname=gc-bangkok --advertise-tags=tag:exit-node
 

@@ -360,6 +360,8 @@ cmd_init() {
   region="${region:-asia-south1}"
   read -r -p "Default Tailscale ACL tags (optional, e.g. tag:exit-node) []: " tailscale_tags
   tailscale_tags="$(trim "$tailscale_tags")"
+  read -r -p "Optional 1Password Tailscale auth-key ref (e.g. op://Vault/Item/field) []: " ts_authkey_op_ref
+  ts_authkey_op_ref="$(trim "$ts_authkey_op_ref")"
 
   cat > "$CONFIG_FILE" <<EOF
 GSKY_BILLING_ACCOUNT="$billing_id"
@@ -370,6 +372,7 @@ GSKY_PROJECTS="$projects"
 GSKY_REGION="$region"
 GSKY_INFRA_CUTOFF_MULTIPLIER="1.2"
 GSKY_TAILSCALE_TAGS="$tailscale_tags"
+GSKY_TS_AUTHKEY_OP_REF="$ts_authkey_op_ref"
 EOF
   chmod 600 "$CONFIG_FILE"
   echo "Saved config to $CONFIG_FILE (mode 600)."
@@ -1178,14 +1181,30 @@ EOF
     fi
   fi
 
+  local default_op_ref=""
+  if [[ -n "${GSKY_TS_AUTHKEY_OP_REF+x}" ]]; then
+    default_op_ref="$GSKY_TS_AUTHKEY_OP_REF"
+  elif [[ -f "$CONFIG_FILE" ]]; then
+    default_op_ref="$(
+      # shellcheck disable=SC1090
+      source "$CONFIG_FILE" >/dev/null 2>&1 || true
+      printf '%s' "${GSKY_TS_AUTHKEY_OP_REF:-}"
+    )"
+  fi
+  default_op_ref="$(trim "$default_op_ref")"
+
   local prompted_authkey=""
   local use_prompted_key=0
   if [[ -z "${TS_AUTHKEY:-}" ]]; then
-    read -r -s -p "Optional Tailscale auth key (Enter to skip and use browser login): " prompted_authkey || true
-    echo ""
-    prompted_authkey="$(trim "$prompted_authkey")"
-    if [[ -n "$prompted_authkey" ]]; then
-      use_prompted_key=1
+    if [[ -n "$default_op_ref" ]]; then
+      echo "Using 1Password auth-key reference from GSKY_TS_AUTHKEY_OP_REF (Touch ID)."
+    else
+      read -r -s -p "Optional Tailscale auth key (Enter to skip and use browser login): " prompted_authkey || true
+      echo ""
+      prompted_authkey="$(trim "$prompted_authkey")"
+      if [[ -n "$prompted_authkey" ]]; then
+        use_prompted_key=1
+      fi
     fi
   fi
 
